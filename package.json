@@ -9,18 +9,18 @@
     "pnpm": ">=10 <11"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "tsx --test \"test/**/*.test.ts\"",
     "check": "pnpm typecheck && pnpm test",
-    "dev": "powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/restart-dev-bot.ps1",
-    "dev:raw": "tsx implementation/src/main.ts",
-    "discord:invite": "tsx implementation/src/tools/print-discord-invite.ts",
-    "start": "node --enable-source-maps dist/src/main.js",
-    "test": "node --import tsx --test \"implementation/test/**/*.test.ts\"",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "dev": "tsx src/main.ts",
+    "start": "node --enable-source-maps dist/main.js",
+    "discord:invite": "tsx src/platform/discord/print-invite.ts"
   },
   "dependencies": {
     "better-sqlite3": "^12.2.0",
     "discord.js": "14.25.1",
+    "dotenv": "^18.0.10",
     "pino": "^9.7.0",
     "tsx": "^4.19.3",
     "zod": "^3.24.2"

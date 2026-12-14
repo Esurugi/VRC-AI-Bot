@@ -3,27 +3,29 @@
 This repository is prepared for public publication. Do not commit runtime secrets,
 local operational data, or internal prompt and working materials.
 
-## Keep Private
+## Publicly Tracked Files
 
-- `.env` and any environment-specific variants
-- Local databases such as `*.sqlite` and `*.db`
-- Discord server-specific runtime config in `config/watch-locations.json`,
-  `config/chat-runtime-controls.json`, and
-  `config/weekly-meetup-announcement.json`
+These files are safe to commit and publish:
+
+- `docs/requirements.md` — Product requirements
+- `docs/architecture.md` — System architecture
+- `config/ops-config.example.json` — Operations config template
+- `config/weekly-meetup-embed.template.json` — Weekly announcement embed template
+- `.env.example` — Environment variable template (development)
+- `production.env.example` — Environment variable template (production)
+
+## Keep Private (Never Commit)
+
+These files must never be committed. They are ignored by `.gitignore`:
+
+- `.env` and any environment-specific variants (`.env.*`)
+- Local databases such as `*.sqlite`, `*.sqlite-*`, `*.db`, `*.db-*`
+- Discord server-specific runtime config: `config/ops-config.json`
+- Internal decision logs: `docs/*_decisions.md`
+- Local documentation: `docs/local/`
 - Private agent assets under `.agents/`
-- Internal implementation context under `docs/`, `specs/`,
-  `implementation/docs/`, and `implementation/references/`
-- Local Skills, prompt references, and agent-only context that are used to steer
-  development or runtime behavior but are not required as public source
 - Temporary and trace artifacts under `.tmp/`
-
-## Public Templates
-
-- `.env.example`
-- `config/watch-locations.example.json`
-- `config/chat-runtime-controls.example.json`
-- `config/weekly-meetup-announcement.example.json`
-- `config/weekly-meetup-embed.template.json`
+- IDE/agent folders: `.claude/`
 
 ## Before Publishing
 

@@ -1,0 +1,141 @@
+// src/platform/llm/openrouter-client.ts
+// OpenRouter API client with free model enforcement
+// Dependencies: fetch, shared, ports
+
+import { Result } from '../../shared/types.js';
+import {
+  LlmClient,
+  LlmRequest,
+  LlmResponse,
+  OpenRouterClientConfig,
+  validateFreeModel,
+} from './ports.js';
+
+interface OpenRouterResponse {
+  id: string;
+  choices: Array<{
+    message: { role: string; content: string };
+    finish_reason: string;
+    index: number;
+  }>;
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  };
+  model: string;
+  error?: {
+    message: string;
+    type: string;
+    code: number;
+  };
+}
+
+export class OpenRouterClient implements LlmClient {
+  private readonly config: OpenRouterClientConfig;
+  private available = true;
+  private lastError: string | undefined = undefined;
+  private lastSuccessAt: string | undefined = undefined;
+
+  constructor(config: OpenRouterClientConfig) {
+    const validation = validateFreeModel(config.model);
+    if (!validation.ok) {
+      throw new Error(validation.error);
+    }
+    this.config = config;
+  }
+
+  async complete(request: LlmRequest): Promise<Result<LlmResponse, string>> {
+    if (!this.config.apiKey) {
+      this.available = false;
+      return Result.err('OpenRouter API key not configured');
+    }
+
+    const startTime = Date.now();
+    const model = request.model ?? this.config.model;
+
+    try {
+      const fetchFn = this.config.fetchImpl ?? fetch;
+      const response = await fetchFn('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${this.config.apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'https://github.com/vrc-ai-bot',
+          'X-Title': 'VRC-AI-Bot',
+        },
+        body: JSON.stringify({
+          model,
+          messages: request.messages,
+          temperature: request.temperature ?? 0.7,
+          max_tokens: request.maxTokens ?? 1000,
+        }),
+      });
+
+      const data = await response.json() as OpenRouterResponse;
+      const latencyMs = Date.now() - startTime;
+
+      if (!response.ok) {
+        const errorMsg = data.error?.message ?? `HTTP ${response.status}`;
+        this.lastError = errorMsg;
+        if (response.status === 429) {
+          return Result.err('rate_limited');
+        }
+        return Result.err(`OpenRouter API error: ${errorMsg}`);
+      }
+
+      const choice = data.choices[0];
+      if (!choice) {
+        return Result.err('No response choices from OpenRouter');
+      }
+
+      this.available = true;
+      this.lastSuccessAt = new Date().toISOString();
+      this.lastError = undefined as string | undefined;
+
+      return Result.ok({
+        content: choice.message.content,
+        model: data.model,
+        usage: data.usage ? {
+          promptTokens: data.usage.prompt_tokens,
+          completionTokens: data.usage.completion_tokens,
+          totalTokens: data.usage.total_tokens,
+        } : undefined,
+        finishReason: this.mapFinishReason(choice.finish_reason),
+        latencyMs,
+      });
+    } catch (error) {
+      this.lastError = error instanceof Error ? error.message : String(error);
+      return Result.err(`OpenRouter request failed: ${this.lastError}`);
+    }
+  }
+
+  getModel(): string {
+    return this.config.model;
+  }
+
+  async healthCheck(): Promise<{ available: boolean; model: string; degraded: boolean; reason?: string }> {
+    if (!this.config.apiKey) {
+      return { available: false, model: this.config.model, degraded: true, reason: 'config_missing' };
+    }
+    const result: { available: boolean; model: string; degraded: boolean; reason?: string } = {
+      available: this.available,
+      model: this.config.model,
+      degraded: !this.available,
+    };
+    if (this.lastError !== undefined) {
+      result.reason = this.lastError;
+    }
+    return result;
+  }
+
+  private mapFinishReason(reason: string): LlmResponse['finishReason'] {
+    switch (reason) {
+      case 'stop': return 'stop';
+      case 'length': return 'length';
+      case 'content_filter': return 'content_filter';
+      case 'tool_calls': return 'tool_calls';
+      default: return 'error';
+    }
+  }
+}

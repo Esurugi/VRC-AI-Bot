@@ -8,26 +8,22 @@ coverage
 .env
 .env.*
 !.env.example
-.claude/
-
-# Local databases and runtime traces
+!production.env.example
 *.sqlite
 *.sqlite-*
 *.db
 *.db-*
 .tmp/
-document.body.innerText
+.claude/
+.agents/
 
 # Local operational config
-config/watch-locations.json
-config/chat-runtime-controls.json
-config/weekly-meetup-announcement.json
+config/ops-config.json
 
-# Private agent assets and prompt materials
-.agents/*
-implementation/references/
+# Build output
+dist/
 
-# Internal working docs
-docs/
-specs/
-implementation/docs/
+# Keep docs/requirements.md and docs/architecture.md tracked
+# Only ignore decision logs and local docs
+docs/*_decisions.md
+docs/local/

@@ -1,30 +1,41 @@
+# VRC-AI-Bot v2 - Node 24 + pnpm lightweight container
+# OCI Always Free compatible (ARM64/AMD64)
+
 FROM node:24-bookworm-slim
-
-ARG CODEX_CLI_VERSION=0.142.0
-
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep util-linux \
-  && rm -rf /var/lib/apt/lists/*
 
 ENV PNPM_HOME=/pnpm
 ENV PATH=${PNPM_HOME}:${PATH}
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 
-RUN corepack enable \
-  && corepack prepare pnpm@10.6.5 --activate \
-  && npm install -g @openai/codex@${CODEX_CLI_VERSION} \
-  && codex --version
+# Install runtime dependencies only
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep util-linux sqlite3 \
+  && rm -rf /var/lib/apt/lists/* \
+  && corepack enable \
+  && corepack prepare pnpm@10.6.5 --activate
 
-RUN mkdir -p /workspace /codex-home/.codex /pnpm/store \
-  && chown -R node:node /workspace /codex-home /pnpm
-
-COPY scripts/docker/docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
-RUN chmod 755 /usr/local/bin/docker-entrypoint.sh
+# Create workspace and cache directories
+RUN mkdir -p /workspace /pnpm/store \
+  && chown -R node:node /workspace /pnpm
 
 WORKDIR /workspace
 
-ENV HOME=/codex-home
-ENV CODEX_HOME=/codex-home/.codex
+# Copy package files first for layer caching
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 
-ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
-CMD ["pnpm", "dev:raw"]
+# Install production dependencies
+RUN pnpm install --frozen-lockfile --prod
+
+# Copy source and build
+COPY tsconfig.json tsconfig.build.json ./
+COPY src ./src
+COPY migrations ./migrations
+
+RUN pnpm build \
+  && pnpm prune --prod
+
+# Runtime user
+USER node
+
+# Entry point
+CMD ["node", "--enable-source-maps", "dist/main.js"]
