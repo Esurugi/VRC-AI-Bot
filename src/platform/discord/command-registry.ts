@@ -4,7 +4,7 @@ import { config as dotenvConfig } from 'dotenv';
 import { REST, Routes, type RESTPostAPIChatInputApplicationCommandsJSONBody } from 'discord.js';
 import { Result } from '../../shared/types.js';
 import { isValidSnowflake } from './bot-permissions.js';
-import { calendarCommand, opsCommand } from './ops-interaction-handler.js';
+import { buildOpsCommandManifest } from './ops-commands.js';
 
 const PLACEHOLDER_RE = /^(replace-me|your[_-]|changeme|example|dummy)/i;
 
@@ -38,7 +38,7 @@ export interface SyncGuildCommandsSummary {
 }
 
 export function buildGuildCommandManifest(): readonly RESTPostAPIChatInputApplicationCommandsJSONBody[] {
-  return [opsCommand(), calendarCommand()];
+  return buildOpsCommandManifest();
 }
 
 function redactToken(text: string, token: string): string {

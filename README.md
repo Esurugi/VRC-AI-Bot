@@ -9,7 +9,7 @@ Discord bot for **VRChat-AI集会** (VRChat AI Community) — weekly meetup auto
 - ✅ Shared kernel: `Result<T,E>`, `Clock`, branded IDs, JST time utilities
 - ✅ Extension ports for Phase 2/3: Knowledge, QA, Chat Persona, Governance
 - ✅ Platform adapters: SQLite (WAL, migrations, IMMEDIATE transactions), Discord.js gateway, Safe message splitter, OpenRouter `:free` client with rate/budget guard
-- ✅ Core Operations implementation (LLM-independent): LT ticket UX, weekly announcement automation, VRC calendar preparation, 1-command Discord opening notice, public export boundary
+- ✅ Core Operations implementation (LLM-independent): 2 minimal slash commands (`/open`, `/ops`), Japanese Ephemeral button/select/modal menus, LT ticket UX, weekly announcement automation, VRC calendar preparation with 1-click status toggle, 1-command Discord opening notice, public export boundary
 - ✅ Isolated Discord test guild CLI tooling (`discord:doctor`, `discord:invite`, `discord:register-commands`, `discord:clear-commands`, `discord:reset-test-db`)
 
 **Not in Phase 1:** Chat Persona implementation (Phase 3), Knowledge/QA/Governance implementations (Phase 2).
@@ -123,7 +123,7 @@ docker compose -f compose.yaml up -d
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `BOT_TEST_CHANNEL_ID` | — | Dedicated channel ID for `/ops test-weekly` and `/ops test-opening` (must differ from production channels) |
+| `BOT_TEST_CHANNEL_ID` | — | Dedicated channel ID for test-send buttons in `/ops` menu (must differ from production channels; hidden in production when unset) |
 | `BOT_LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 | `OPENROUTER_API_KEY` | — | Enables chat persona module |
 | `OPENROUTER_FREE_MODEL` | — | Must be `:free` tagged model (e.g., `meta-llama/llama-3.1-8b-instruct:free`) |

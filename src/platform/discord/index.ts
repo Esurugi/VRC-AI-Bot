@@ -11,6 +11,7 @@ export {
   isValidSnowflake,
   type BotPermissionEntry,
 } from './bot-permissions.js';
+export { openCommand, opsCommand, buildOpsCommandManifest } from './ops-commands.js';
 export {
   buildGuildCommandManifest,
   resolveCommandRegistrationTarget,

@@ -124,7 +124,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     checks.push({
       id: 'env.testChannelId',
       status: 'warn',
-      detail: 'BOT_TEST_CHANNEL_ID is not set (/ops test-weekly and /ops test-opening will be disabled)',
+      detail: 'BOT_TEST_CHANNEL_ID is not set (test-send buttons are hidden in /ops menu)',
     });
   } else if (!isValidSnowflake(testChannelId)) {
     checks.push({ id: 'env.testChannelId', status: 'error', detail: 'BOT_TEST_CHANNEL_ID is not a valid Snowflake' });
@@ -228,14 +228,20 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       const registered = await probe.getGuildCommands(loadedConfig.applicationId, loadedConfig.schedule.guildId);
       const regNames = new Set(registered.map((c) => c.name));
       const expectedNames = buildGuildCommandManifest().map((c) => c.name);
+      const expectedSet = new Set(expectedNames);
       const missingCmds = expectedNames.filter((n) => !regNames.has(n));
+      const extraCmds = [...regNames].filter((n) => !expectedSet.has(n));
       checks.push(
-        missingCmds.length === 0
+        missingCmds.length === 0 && extraCmds.length === 0
           ? { id: 'discord.commands', status: 'ok', detail: `Guild commands registered: ${expectedNames.map((n) => `/${n}`).join(', ')}` }
           : {
               id: 'discord.commands',
               status: 'warn',
-              detail: `Missing guild command(s): ${missingCmds.map((n) => `/${n}`).join(', ')} — run pnpm discord:register-commands`,
+              detail:
+                [
+                  missingCmds.length ? `Missing guild command(s): ${missingCmds.map((n) => `/${n}`).join(', ')}` : '',
+                  extraCmds.length ? `Legacy/unexpected guild command(s): ${extraCmds.map((n) => `/${n}`).join(', ')}` : '',
+                ].filter(Boolean).join('; ') + ' — run pnpm discord:register-commands',
             },
       );
     } catch (error) {

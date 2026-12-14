@@ -55,12 +55,16 @@ describe('bot-permissions and invite URL', () => {
 });
 
 describe('guild-scoped command-registry', () => {
-  it('exports ops and vrc-calendar-submit manifest', () => {
+  it('exports open and ops manifest with Japanese descriptions', () => {
     const manifest = buildGuildCommandManifest();
     assert.deepEqual(
       manifest.map(c => c.name),
-      ['ops', 'vrc-calendar-submit'],
+      ['open', 'ops'],
     );
+    for (const cmd of manifest) {
+      assert.match(cmd.description, /[ぁ-んァ-ヶ一-龠]/);
+      assert.equal((cmd.options ?? []).length, 0);
+    }
   });
 
   it('rejects missing guild ID, placeholder token, and guild mismatch against ops-config', () => {
@@ -127,7 +131,7 @@ describe('guild-scoped command-registry', () => {
     if (res.ok) {
       assert.equal(res.value.dryRun, true);
       assert.equal(res.value.route, Routes.applicationGuildCommands(APP_ID, GUILD_ID));
-      assert.deepEqual(res.value.commandNames, ['ops', 'vrc-calendar-submit']);
+      assert.deepEqual(res.value.commandNames, ['open', 'ops']);
     }
   });
 

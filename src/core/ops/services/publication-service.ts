@@ -42,6 +42,19 @@ export class PublicationService {
     }));
   }
 
+  getOccurrence(date: IsoDate): Result<{ title: string; note: string; isSkipped: boolean }, string> {
+    return this.run(() => {
+      if (!validMonday(date, this.config)) throw new Error('invalid_date');
+      const override = this.repo.override(date);
+      const skipped = [...this.config.skipDates, ...this.repo.skipped()];
+      return {
+        title: override?.title ?? '',
+        note: override?.note ?? '',
+        isSkipped: skipped.includes(date),
+      };
+    });
+  }
+
   adjust(date: IsoDate, title: string, note: string, skipped: boolean) {
     return this.run(() => {
       if (!validMonday(date,this.config)) throw new Error('invalid_date');
@@ -73,7 +86,7 @@ export class PublicationService {
       const status = this.calendarStatus(date,hash);
       const text = ['入力用データ（掲載状況は未確認）',json,
         '公式サイトの登録フォームで内容を確認し、手動で提出してください。',this.config.vrcCalendarFormUrl,
-        '提出後は /vrc-calendar-submit で記録してください。変更時は提出内容と再照合してください。',
+        '提出後は Discord の「提出済みにする」ボタンで記録してください。変更時は提出内容と再照合してください。',
         '状態: ' + status, 'hash: ' + hash].join('\n');
       return { text, hash, status };
     });

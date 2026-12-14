@@ -94,7 +94,7 @@ describe('discord doctor preflight', () => {
     assert.equal(report.ok, true);
     assert.equal(report.errors.length, 0);
     assert.ok(report.inviteUrl?.includes(`guild_id=${GUILD_ID}`));
-    assert.deepEqual(report.commandNames, ['ops', 'vrc-calendar-submit']);
+    assert.deepEqual(report.commandNames, ['open', 'ops']);
 
     const rendered = formatDoctorReport(report);
     assert.doesNotMatch(rendered, /DO_NOT_LEAK/);
@@ -159,7 +159,7 @@ describe('discord doctor preflight', () => {
       },
       getGuildCommands: async () => {
         probeCalls++;
-        return [{ name: 'ops' }, { name: 'vrc-calendar-submit' }];
+        return [{ name: 'open' }, { name: 'ops' }];
       },
     };
 

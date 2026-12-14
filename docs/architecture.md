@@ -101,9 +101,14 @@ src/
 │   ├── discord/
 │   │   ├── index.ts
 │   │   ├── bot-permissions.ts          # Phase 1 必須権限ビット・Intents・ギルド固定招待 URL 単一正本
-│   │   ├── command-registry.ts         # ギルド限定スラッシュコマンド登録/消去 CLI（グローバル登録禁止）
-│   │   ├── discord-gateway.ts          # Discord.js 薄いアダプタ（最小 Intent: Guilds、明示 OverwriteType ACL）
-│   │   ├── ops-interaction-handler.ts  # /ops・/vrc-calendar-submit・ボタン・モーダル入口と ACL 検証
+│   │   ├── command-registry.ts         # ギルド限定スラッシュコマンド登録/消去 CLI（/open, /ops の 2 コマンドのみ・グローバル禁止）
+│   │   ├── discord-gateway.ts          # Discord.js 薄いアダプタ（最小 Intent: Guilds、Events.ClientReady、明示 OverwriteType ACL）
+│   │   ├── ops-commands.ts             # /open・/ops スラッシュコマンド定義（短い英語名＋完全日本語説明）
+│   │   ├── ops-messages.ts             # 日本語ステータス表記・具体的エラー案内・Embed 変換
+│   │   ├── ops-modals.ts               # 完全日本語モーダル定義（申請下書き・提案・調整・取消・開催回・日付入力）
+│   │   ├── ops-ui.ts                   # Ephemeral 運営/チケットメニュー・月曜セレクト・カレンダー切替ボタン構築
+│   │   ├── ops-ticket-interactions.ts  # 専用プライベート LT チケット操作（即時登録・下書き・提案・確定・調整・取消・1操作終了アーカイブ）
+│   │   ├── ops-interaction-handler.ts  # /open・/ops・ボタン・セレクト・モーダル入口と ACL 検証・安全失敗ログ
 │   │   ├── safe-message-splitter.ts    # コードフェンス・サロゲート・URL・メンション保護長文分割
 │   │   └── print-invite.ts
 │   └── llm/                            # OpenRouter :free 基盤（Phase 2/3 向け・main.ts から非到達）
@@ -129,7 +134,8 @@ test/
 ├── core/ops/
 │   └── lt-ticket-concurrency.test.ts   # 実ファイル SQLite 2接続競合・旧版提案・ロールバック検証
 ├── integration/
-│   └── ops-e2e-sqlite.test.ts          # 擬似 Discord + 実 SQLite の Phase 1 通貫・再起動・LLM停止検証
+│   ├── ops-e2e-sqlite.test.ts          # 擬似 Discord + 実 SQLite の Phase 1 通貫・再起動・LLM停止検証
+│   └── ops-ux-ephemeral.test.ts        # /open・/ops 2コマンド構成・日本語Ephemeral UI・テスト導線本番非表示・具体的エラー検証
 ├── ops/
 │   ├── publication-fixture.ts
 │   ├── public-export-boundary.test.ts  # 非公開目印の非漏洩・ホワイトリスト投影検証
@@ -382,21 +388,23 @@ sequenceDiagram
     participant Repo as SqliteOpsRepository (IMMEDIATE TX)
     participant Staff as 運営
 
-    Note over User,Staff: 1. パネル設置と専用プライベートチャンネル作成
-    Staff->>Handler: /ops panel
+    Note over User,Staff: 1. パネル設置と専用プライベートチャンネル作成（作成時点でチケット登録）
+    Staff->>Handler: /ops（通常CH）→「LT受付パネルを設置」ボタン
     Handler->>Handler: パネル投稿（ボタン: lt:apply）
     User->>Handler: ボタン「申し込む」(lt:apply)
     Handler->>Handler: 専用プライベートテキストチャンネル作成（@everyone拒否 / 申請者・Bot・運営ロール許可、OverwriteType 明示）
+    Handler->>Svc: open(ctx, {})
+    Svc->>Repo: INSERT INTO lt_tickets (status='open')
     Handler->>User: モーダル起動ボタン (lt:form:<userId>)
 
-    Note over User,Staff: 2. 非公開ドラフト申請
+    Note over User,Staff: 2. 非公開ドラフト申請（任意：未送信のままチャット相談→運営提案も可）
     User->>Handler: モーダル送信 (lt:draft:<userId>)
-    Handler->>Svc: open(ctx, draft)
-    Svc->>Repo: INSERT INTO lt_tickets (status='open', draft_*)
+    Handler->>Svc: saveDraft(ctx, draft)
+    Svc->>Repo: UPDATE lt_tickets SET draft_* (status='open'|'proposed')
     Handler->>User: 受付通知（未確定であることを明示）
 
-    Note over User,Staff: 3. 運営による版付き公開候補の提案
-    Staff->>Handler: /ops propose (date, slot, speaker, title, summary)
+    Note over User,Staff: 3. 運営による版付き公開候補の提案（Ephemeral チケットメニュー）
+    Staff->>Handler: /ops（専用CH）→「日程を提案」ボタン → モーダル送信
     Handler->>Svc: propose(ctx, candidate)
     Svc->>Repo: UPSERT lt_proposals (version = version + 1) & UPDATE lt_tickets SET status='proposed'
     Handler->>User: 未確定提案メッセージ（ボタン: lt:accept:<ticketId>:<date>:<slot>:<version>）
@@ -413,14 +421,14 @@ sequenceDiagram
         Handler->>User: 登壇確定通知（登録ID表示）
     else 同枠競合 / 旧版ボタン / 既確定 / 更新0件
         Repo->>Repo: ROLLBACK
-        Handler->>User: 確定不可メッセージ（最新状態の確認案内）
+        Handler->>User: 原因を明示した日本語エラー（最新状態の確認案内）
     end
 
-    Note over User,Staff: 5. 運営調整・取消・終了・アーカイブ
-    Staff->>Handler: /ops adjust | /ops cancel | /ops close | /ops archive
-    Handler->>Svc: adjust / cancel / close / archive
-    Svc->>Repo: 排他更新（取消時は confirmed 枠を解放し再利用可能に）
-    opt /ops archive 成功時
+    Note over User,Staff: 5. 運営調整・取消・1操作終了アーカイブ（Ephemeral チケットメニュー）
+    Staff->>Handler: /ops（専用CH）→「確定内容を調整」|「登壇を取消」|「終了してアーカイブ」
+    Handler->>Svc: adjust / cancel / closeAndArchive
+    Svc->>Repo: 排他更新（取消時は confirmed 枠を解放し再利用可能に・1トランザクションで archived 化）
+    opt 終了してアーカイブ成功時
         Handler->>Handler: 専用チャンネルの書き込みロック＆ archived- リネーム
     end
 ```
@@ -451,20 +459,20 @@ sequenceDiagram
         Pub->>Loop: 再送せず終了（不明保留はエラー通知）
     end
 
-    Note over Loop,VRCForm: B. 運営プレビュー・開催情報調整・テスト送信・公開エクスポート
-    Staff->>Pub: /ops preview | /ops meetup | /ops test-weekly | /ops test-opening | /ops export
-    Note right of Pub: テスト送信は専用 BOT_TEST_CHANNEL_ID 宛・@everyone なし・本番台帳不汚染
+    Note over Loop,VRCForm: B. 運営プレビュー・開催情報調整・公開エクスポート・テスト送信（Ephemeral メニュー）
+    Staff->>Pub: /ops（通常CH）→ プレビュー | 開催回を設定 | 公開データを出力 | テスト送信（BOT_TEST_CHANNEL_ID 設定時のみ表示）
+    Note right of Pub: 本番（BOT_TEST_CHANNEL_ID 未設定）ではテスト送信ボタン自体を非表示。テスト送信は @everyone なし・本番台帳不汚染
 
-    Note over Loop,VRCForm: C. VRC イベントカレンダー準備と手動提出記録
-    Staff->>Pub: /ops calendar (date)
+    Note over Loop,VRCForm: C. VRC イベントカレンダー準備とワンクリック手動提出記録
+    Staff->>Pub: /ops →「VRCカレンダー準備」→ 対象月曜を選択
     Pub->>DB: 公開投影から JSON と SHA-256 hash を生成（unsubmitted 記録、既提出時は上書きしない）
-    Pub->>Staff: 入力用 JSON・公式フォーム URL・hash を返却
+    Pub->>Staff: 入力用 calendar.txt・公式フォーム URL・「提出済みにする / 未提出に戻す」ボタンを Ephemeral 返却
     Staff->>VRCForm: 公式フォームへ手動入力・提出
-    Staff->>Pub: /vrc-calendar-submit (または /ops submitted) date, hash, state=true
+    Staff->>Pub: ボタン「提出済みにする」（内部に現行 64 文字 hash を保持）
     Pub->>DB: 最新内容の hash と一致検証後、submitted 記録（不一致は stale_calendar で拒否）
 
     Note over Loop,VRCForm: D. 1 コマンド Discord 開場告知（VRChat 本体は人間運用・対象外）
-    Staff->>Pub: /ops opening
+    Staff->>Pub: /open
     Pub->>DB: delivery_attempts ('opening_notice', todayJst) を予約 (state='pending')
     Pub->>Discord: postOpeningNotice(content="@everyone 開場しました", embed, allowEveryoneMention=true)
     alt 成功
@@ -512,7 +520,7 @@ sequenceDiagram
 | **LT 競合・排他・権限** | `LtTicketService`, `SqliteOpsRepository` | `test/core/ops/lt-ticket-concurrency.test.ts` | 実ファイル SQLite 2 接続競合・取消後枠再利用・旧版ボタン拒否・ロールバック pass |
 | **非公開非漏洩・公開投影** | `PublicationService`, `public-export.ts` | `test/ops/public-export-boundary.test.ts` | 非公開目印・取消理由・他ギルド行が全公開出力へ非混入 |
 | **週次告知・カレンダー・開場告知** | `PublicationService` | `test/ops/weekly-announcement.test.ts`, `test/ops/vrc-calendar-and-opening.test.ts` | JST 告知窓・補完 1 回・休会・不明保留・ハッシュ不一致拒否・テスト送信不汚染 pass |
-| **通貫 E2E（擬似 Discord + 実 SQLite）** | `app/`, `ops-interaction-handler`, `core/ops` | `test/integration/ops-e2e-sqlite.test.ts` | 非公開入力→確定→公開投影→再起動を LLM 停止状態で通貫 pass |
+| **通貫 E2E・日本語 Ephemeral UX** | `app/`, `platform/discord/`, `core/ops` | `test/integration/ops-e2e-sqlite.test.ts`, `test/integration/ops-ux-ephemeral.test.ts` | 2コマンド構成・テスト導線本番非表示・ボタン/セレクト/モーダル経路・具体的日本語エラー・LLM停止通貫 pass |
 | **長文分割・JST 日時・予算制御** | `shared/`, `platform/` | `test/platform/*.test.ts` | 全ケース pass |
 
 > これらはすべて `pnpm check`（`pnpm typecheck && pnpm test`）および `pnpm build` で一括検証する。

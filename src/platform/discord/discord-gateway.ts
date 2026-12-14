@@ -4,6 +4,7 @@
 
 import {
   Client,
+  Events,
   GatewayIntentBits,
   TextChannel,
   NewsChannel,
@@ -89,12 +90,14 @@ export class DiscordGatewayImpl implements DiscordGateway {
       ],
     });
 
-    this.client.once('ready', () => {
+    this.client.once(Events.ClientReady, () => {
       this.ready = true;
     });
 
     this.client.on('error', (error) => {
-      console.error('[DiscordGateway] Client error:', error);
+      const msg = error instanceof Error ? error.message : String(error);
+      const safe = this.token ? msg.split(this.token).join('[REDACTED]') : msg;
+      console.error(`[DiscordGateway] Client error: ${safe}`);
     });
   }
 
