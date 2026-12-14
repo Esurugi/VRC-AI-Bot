@@ -4,32 +4,35 @@ Discord bot for **VRChat-AI集会** (VRChat AI Community) — weekly meetup auto
 
 ## Phase 1 Scope (This Repository)
 
-- ✅ Clean repository setup with strict TypeScript
-- ✅ Single initial SQLite migration (`migrations/001_initial_v2.sql`)
+- ✅ Clean repository setup with strict TypeScript (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`)
+- ✅ SQLite migrations (`migrations/001_initial_v2.sql` 〜 `003_delivery_attempts.sql`) with SHA-256 checksum validation
 - ✅ Shared kernel: `Result<T,E>`, `Clock`, branded IDs, JST time utilities
 - ✅ Extension ports for Phase 2/3: Knowledge, QA, Chat Persona, Governance
-- ✅ Platform adapters: SQLite (WAL, migrations, transactions), Discord.js gateway, Safe message splitter, OpenRouter client with rate/budget guard
-- ✅ Core Operations **contracts only** (types & ports): Domain types, `OpsRepository`, `DiscordOpsPort`
-- ✅ Platform layer unit tests
+- ✅ Platform adapters: SQLite (WAL, migrations, IMMEDIATE transactions), Discord.js gateway, Safe message splitter, OpenRouter `:free` client with rate/budget guard
+- ✅ Core Operations implementation (LLM-independent): LT ticket UX, weekly announcement automation, VRC calendar preparation, 1-command Discord opening notice, public export boundary
+- ✅ Isolated Discord test guild CLI tooling (`discord:doctor`, `discord:invite`, `discord:register-commands`, `discord:clear-commands`, `discord:reset-test-db`)
 
-**Not in Phase 1:** Core Operations implementation (Wave 2), Chat Persona implementation (Phase 2/3), Knowledge/QA/Governance implementations.
+**Not in Phase 1:** Chat Persona implementation (Phase 3), Knowledge/QA/Governance implementations (Phase 2).
 
 ## Architecture
 
 ```
 src/
 ├── shared/           # Zero deps: types, time-jst, Result, branded IDs
-├── core/ops/         # Domain types & ports ONLY (impl in Wave 2)
-│   ├── domain/       # Types, interfaces (imports: shared only)
-│   └── ports/        # Repository & Discord ports (imports: shared, domain)
+├── ports/            # Phase 2/3 extension port contracts
+├── core/ops/         # Operations core (zero LLM / I/O deps)
+│   ├── domain/       # Pure domain models & projections
+│   ├── ports/        # Repository & Discord ports
+│   └── services/     # LT ticket & publication services
 ├── platform/         # External system adapters
-│   ├── storage/      # better-sqlite3, migrations, transactions
-│   ├── discord/      # Discord.js gateway, safe message splitter
-│   └── llm/          # OpenRouter client, rate/budget guard
+│   ├── storage/      # better-sqlite3, migrations, repositories
+│   ├── discord/      # Discord.js gateway, interaction handler, command registry, invite CLI
+│   └── llm/          # OpenRouter :free client, rate/budget guard (unreachable from main.ts)
+├── app/              # Composition root helpers (config, container, lifecycle, doctor, reset-test-db)
 └── main.ts           # Composition root
 ```
 
-**Dependency direction:** `shared` → `core/ops` → `platform` → `main`. Zero cycles.
+**Dependency direction:** `shared` → `core/ops` → `platform` → `app` / `main`. Zero cycles.
 
 ## Quick Start
 
@@ -64,9 +67,23 @@ pnpm dev
 # Production run (compiled)
 pnpm start
 
-# Print Discord invite URL
+# Print Discord invite URL (pinned to DISCORD_GUILD_ID when set)
 pnpm discord:invite
+
+# Preflight check for isolated test guild (offline; add --check-discord for read-only API check)
+pnpm discord:doctor -- --env .env.test
+
+# Register / clear guild-scoped slash commands (never global)
+pnpm discord:register-commands -- --dry-run --env .env.test
+pnpm discord:register-commands -- --env .env.test
+pnpm discord:clear-commands -- --env .env.test
+
+# Reset isolated test SQLite DB safely (dry-run by default; pass --yes to execute)
+pnpm discord:reset-test-db -- --env .env.test
+pnpm discord:reset-test-db -- --yes --env .env.test
 ```
+
+For full step-by-step instructions on testing Phase 1 in an isolated Discord server, see [`docs/local-discord-testing.md`](docs/local-discord-testing.md).
 
 ### Docker (OCI Always Free compatible)
 
@@ -74,16 +91,17 @@ pnpm discord:invite
 # Build image
 docker build -t vrc-ai-bot:local .
 
-# Run with compose (development)
-docker compose up
+# Run with compose (development profile)
+docker compose --profile dev up dev
 
 # Production: uses compose.yaml with mounted /data volumes
 # 1. Prepare data dirs on host (run once):
-sudo ./scripts/ops/prepare-data-dirs.sh
+sudo sh scripts/ops/prepare-data-dirs.sh
 
-# 2. Create production env from template:
+# 2. Create production env & ops config from templates:
 cp production.env.example /data/vrc-ai-bot/.env
-# Edit /data/vrc-ai-bot/.env
+cp config/ops-config.example.json /data/vrc-ai-bot/config/ops-config.json
+# Edit /data/vrc-ai-bot/.env and /data/vrc-ai-bot/config/ops-config.json
 
 # 3. Run production container:
 docker compose -f compose.yaml up -d
@@ -105,6 +123,7 @@ docker compose -f compose.yaml up -d
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `BOT_TEST_CHANNEL_ID` | — | Dedicated channel ID for `/ops test-weekly` and `/ops test-opening` (must differ from production channels) |
 | `BOT_LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error` |
 | `OPENROUTER_API_KEY` | — | Enables chat persona module |
 | `OPENROUTER_FREE_MODEL` | — | Must be `:free` tagged model (e.g., `meta-llama/llama-3.1-8b-instruct:free`) |
@@ -125,6 +144,7 @@ See `config/ops-config.example.json` for structure. Includes:
 
 - [`docs/requirements.md`](docs/requirements.md) — Product requirements
 - [`docs/architecture.md`](docs/architecture.md) — System architecture details
+- [`docs/local-discord-testing.md`](docs/local-discord-testing.md) — Isolated Discord guild testing guide & checklist
 
 ## Testing
 

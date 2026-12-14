@@ -1,6 +1,7 @@
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './app/config.js';
 import { createContainer } from './app/container.js';
+import { loadEnvFile, parseEnvArg, redactSecret } from './app/env.js';
 import { start } from './app/lifecycle.js';
 import { DiscordGatewayImpl } from './platform/discord/discord-gateway.js';
 import { createHandler, publicationAdapter } from './platform/discord/ops-interaction-handler.js';
@@ -14,17 +15,34 @@ export async function main() {
   const stop = await start({ gateway, applicationId, guildId,
     handle: createHandler(schedule, gateway, services, testChannelId),
     tick: () => services.publication.tick(), close: services.close });
-  function shutdown() {
-    void stop().catch(() => { process.exitCode = 1; });
+  console.log(
+    `[Ops] Ready: guild=${guildId} app=${applicationId} db=${config.dbPath}` +
+    ` testChannel=${testChannelId ?? 'disabled'} (press Ctrl+C to stop)`,
+  );
+  function shutdown(signal: string) {
+    console.log(`[Ops] Received ${signal}; shutting down gracefully...`);
+    void stop()
+      .then(() => { console.log('[Ops] Shutdown complete.'); })
+      .catch(() => { process.exitCode = 1; });
   }
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', () => shutdown('SIGINT'));
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
   return stop;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  void main().catch(() => {
-    console.error('Ops startup failed; check configuration, migrations and Discord access');
+  const envPath = parseEnvArg(process.argv.slice(2));
+  const loaded = loadEnvFile(envPath ? { envPath } : {});
+  if (!loaded.ok) {
+    console.error(`[Ops] ${loaded.error}`);
     process.exitCode = 1;
-  });
+  } else {
+    void main().catch((error: unknown) => {
+      const raw = error instanceof Error ? error.message : String(error);
+      const safe = redactSecret(raw, process.env.DISCORD_BOT_TOKEN);
+      console.error(`[Ops] Startup failed: ${safe}`);
+      console.error('[Ops] Run "pnpm discord:doctor" to inspect configuration and Discord setup.');
+      process.exitCode = 1;
+    });
+  }
 }

@@ -5,12 +5,12 @@ services:
     image: vrc-ai-bot:local
     restart: unless-stopped
     env_file:
-      - ${BOT_ENV_FILE:-.env}
+      - ${BOT_ENV_FILE:-/data/vrc-ai-bot/.env}
     environment:
       NODE_ENV: production
     volumes:
-      - ./data:/data/vrc-ai-bot
-      - ./backups:/data/backups
+      - ${BOT_DATA_DIR:-/data/vrc-ai-bot}:/data/vrc-ai-bot
+      - ${BOT_BACKUP_DIR:-/data/backups}:/data/backups
     working_dir: /workspace
 
   dev:

@@ -17,6 +17,10 @@ coverage
 .pnpm-store
 docs
 implementation/docs
+config/ops-config.json
+config/ops-config.*.json
+!config/ops-config.example.json
+!config/ops-config.test.example.json
 config/watch-locations.json
 config/chat-runtime-controls.json
 config/weekly-meetup-announcement.json

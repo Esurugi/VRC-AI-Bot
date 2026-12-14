@@ -56,8 +56,12 @@ export async function start(runtime: Runtime) {
         client.once(Events.ClientReady, ready);
       });
     }
-    if (!gateway.isReady() || client.user?.id !== runtime.applicationId ||
-      !client.guilds.cache.has(runtime.guildId)) throw new Error('Discord identity mismatch');
+    if (!gateway.isReady() || client.user?.id !== runtime.applicationId) {
+      throw new Error('Discord applicationId mismatch with authenticated bot user');
+    }
+    if (!client.guilds.cache.has(runtime.guildId)) {
+      throw new Error(`Bot is not a member of configured guild ${runtime.guildId}`);
+    }
     client.on(Events.InteractionCreate, receive);
     timer = setInterval(pulse, 60_000);
     pulse();

@@ -48,6 +48,7 @@
 ```
 config/
 ├── ops-config.example.json             # 運営設定サンプル（1ギルド1DB前提・仮ID）
+├── ops-config.test.example.json        # 隔離テストギルド用サンプル（.gitignore の ops-config.test.json 元）
 └── weekly-meetup-embed.template.json   # 週次告知 Embed テンプレート
 
 migrations/
@@ -99,6 +100,8 @@ src/
 │   │       └── sqlite-ops-repository.ts # LT チケット・版付き提案・排他即確定・調整/取消/終了
 │   ├── discord/
 │   │   ├── index.ts
+│   │   ├── bot-permissions.ts          # Phase 1 必須権限ビット・Intents・ギルド固定招待 URL 単一正本
+│   │   ├── command-registry.ts         # ギルド限定スラッシュコマンド登録/消去 CLI（グローバル登録禁止）
 │   │   ├── discord-gateway.ts          # Discord.js 薄いアダプタ（最小 Intent: Guilds、明示 OverwriteType ACL）
 │   │   ├── ops-interaction-handler.ts  # /ops・/vrc-calendar-submit・ボタン・モーダル入口と ACL 検証
 │   │   ├── safe-message-splitter.ts    # コードフェンス・サロゲート・URL・メンション保護長文分割
@@ -108,14 +111,19 @@ src/
 │       ├── openrouter-client.ts
 │       ├── rate-budget-guard.ts
 │       └── ports.ts
-├── app/                                # Composition Root 補助（設定検証・DI・ライフサイクル）
+├── app/                                # Composition Root 補助（設定検証・DI・ライフサイクル・隔離テスト CLI）
 │   ├── config.ts                       # zod 厳密設定検証・安全送信先チェック
 │   ├── container.ts                    # SQLite マイグレーション適用と各サービス組立
-│   └── lifecycle.ts                    # 起動時身元検証・定期 tick・Graceful Shutdown
+│   ├── doctor.ts                       # 隔離テスト事前点検 CLI（オフライン既定・--check-discord 読取専用）
+│   ├── env.ts                          # .env / --env 読込・プレースホルダー判定・秘密値伏字化
+│   ├── lifecycle.ts                    # 起動時身元検証・定期 tick・Graceful Shutdown
+│   └── reset-test-db.ts                # テスト用 SQLite DB 安全リセット CLI（本番パス拒否・--yes 必須）
 ├── index.ts
 └── main.ts                             # 実行エントリポイント
 
 test/
+├── app/
+│   └── doctor-and-reset-db.test.ts     # env・doctor（オフライン/読取プローブ）・resetTestDb 検証
 ├── architecture/
 │   └── dependency-boundaries.test.ts   # AST ベースの層間依存・LLM非依存・非循環検証
 ├── core/ops/
@@ -128,6 +136,7 @@ test/
 │   ├── vrc-calendar-and-opening.test.ts # カレンダー手動状態管理・開場配信試行キー検証
 │   └── weekly-announcement.test.ts     # 月曜 18:00-21:00 JST 窓・補完・休会・不明保留検証
 └── platform/
+    ├── discord-command-registry.test.ts # ギルド限定コマンド登録/消去・dry-run・権限・トークン非露出検証
     ├── openrouter-budget-guard.test.ts
     ├── safe-message-splitter.test.ts
     ├── sqlite-client.test.ts
@@ -489,7 +498,7 @@ sequenceDiagram
 | **運用スクリプト** | `scripts/ops/prepare-data-dirs.sh`（データ領域初期化）および `scripts/ops/backup-runtime.sh`（SQLite バックアップ）を配置。 |
 | **再起動時整合性** | 起動時に `lifecycle.ts` がクライアント身元（`applicationId` / 対象 `guildId`）を照合した上で即座に `tick()` を 1 回評価し、月曜 18:00〜21:00 JST 未満で未送信なら 1 回だけ補完する。`delivery_attempts` が `sent` / `pending` / `unknown` の場合は自動再送しない。 |
 | **Graceful Shutdown** | `SIGINT` / `SIGTERM` 受信時に `lifecycle.ts` の `stop()` がタイマー停止→Interaction 受付停止→進行中処理完了待ち→Discord 切断→SQLite クローズを順に実行する。 |
-| **スラッシュコマンド登録** | 起動時の自動上書きは行わず、`opsCommand()` / `calendarCommand()` のエクスポートを用いて対象ギルドへ明示登録する設計とする。 |
+| **スラッシュコマンド登録** | 起動時の自動上書きは行わず、`pnpm discord:register-commands` / `pnpm discord:clear-commands`（`src/platform/discord/command-registry.ts`）を用いて対象ギルドへ明示登録する設計とする（グローバル登録は禁止、`BOT_OPS_CONFIG_PATH` の `guildId` 一致検証必須・`--dry-run` 事前確認対応）。 |
 
 ---
 

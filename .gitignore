@@ -8,6 +8,7 @@ coverage
 .env
 .env.*
 !.env.example
+!.env.test.example
 !production.env.example
 *.sqlite
 *.sqlite-*
@@ -19,6 +20,9 @@ coverage
 
 # Local operational config
 config/ops-config.json
+config/ops-config.*.json
+!config/ops-config.example.json
+!config/ops-config.test.example.json
 
 # Build output
 dist/
