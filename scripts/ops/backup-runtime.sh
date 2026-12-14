@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Backup runtime data (SQLite + config) from within the production container
-# Usage: docker compose exec bot sh scripts/ops/backup-runtime.sh
+# Usage: docker compose exec bot bash scripts/ops/backup-runtime.sh
 
 BACKUP_ROOT="${BACKUP_ROOT:-/data/backups}"
 BOT_DB_PATH="${BOT_DB_PATH:-/data/vrc-ai-bot/bot.sqlite}"

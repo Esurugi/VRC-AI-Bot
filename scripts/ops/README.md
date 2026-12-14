@@ -23,7 +23,7 @@ sudo RUNTIME_UID=1000 RUNTIME_GID=1000 sh scripts/ops/prepare-data-dirs.sh
 Run `backup-runtime.sh` inside the production container so it uses the same paths, mounted volumes, and packaged tools as the bot runtime:
 
 ```sh
-docker compose exec bot sh scripts/ops/backup-runtime.sh
+docker compose exec bot bash scripts/ops/backup-runtime.sh
 ```
 
 The script writes the manifest path to stdout.

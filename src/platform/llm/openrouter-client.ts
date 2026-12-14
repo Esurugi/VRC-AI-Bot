@@ -53,6 +53,10 @@ export class OpenRouterClient implements LlmClient {
 
     const startTime = Date.now();
     const model = request.model ?? this.config.model;
+    const modelValidation = validateFreeModel(model);
+    if (!modelValidation.ok) {
+      return Result.err(modelValidation.error);
+    }
 
     try {
       const fetchFn = this.config.fetchImpl ?? fetch;

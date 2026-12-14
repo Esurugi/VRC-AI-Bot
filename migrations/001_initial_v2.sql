@@ -1,12 +1,7 @@
 -- VRC-AI-Bot v2 Initial Schema
 -- Single initial migration replacing 001-019 legacy migrations
 
--- Schema migrations tracking table
-CREATE TABLE schema_migrations (
-    filename TEXT PRIMARY KEY,
-    checksum TEXT NOT NULL,
-    applied_at TEXT NOT NULL
-);
+-- The SQLite adapter bootstraps and owns the schema_migrations ledger.
 
 -- Weekly meetup occurrences (JST Monday dates)
 -- One row per weekly meeting occurrence; skip dates are explicit rows with is_skipped=1

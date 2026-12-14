@@ -73,8 +73,10 @@ describe('safe-message-splitter', () => {
       // 👨‍👩‍👧‍👦 = family emoji (multiple code points with ZWJ)
       // 🏳️‍🌈 = rainbow flag (regional indicator + ZWJ)
       const emojiText = 'A'.repeat(100) + '👨‍👩‍👧‍👦' + 'B'.repeat(100);
-      const result = splitMessage(emojiText, { ...defaultOptions, maxLength: 150 });
+      const result = splitMessage(emojiText, { ...defaultOptions, maxLength: 103 });
       const value = assertOk(result);
+      assert.ok(value.chunks.some(chunk => chunk.content.includes('👨‍👩‍👧‍👦')));
+      assert.equal(value.chunks.map(chunk => chunk.content).join(''), emojiText);
 
       // Verify no chunk splits the emoji
       for (const chunk of value.chunks) {
@@ -103,31 +105,30 @@ describe('safe-message-splitter', () => {
       }
     });
 
-    it('should not split URLs', () => {
-      const content = 'Check this out: https://example.com/very/long/url/path/that/might/be/split';
-      const result = splitMessage(content, { ...defaultOptions, maxLength: 50 });
-      const value = assertOk(result);
-
-      // Find chunk with URL
-      const urlChunk = value.chunks.find(c => c.content.includes('https://'));
-      assert.ok(urlChunk, 'URL should be in a chunk');
-      // URL should not be cut in the middle
-      if (urlChunk) {
-        assert.ok(urlChunk.content.includes('https://example.com/very/long/url/path/that/might/be/split'));
-      }
+    it('keeps URLs intact and reports when an atomic URL cannot fit', () => {
+      const url = 'https://example.com/very/long/url/path/that/might/be/split';
+      const content = 'Check this out: ' + url;
+      const value = assertOk(splitMessage(content, { ...defaultOptions, maxLength: url.length }));
+      const parts = value.chunks.map(chunk => chunk.content);
+      assert.equal(parts.join(''), content);
+      assert.ok(parts.some(part => part.includes(url)));
+      assertErr(splitMessage(url, { ...defaultOptions, maxLength: 50 }));
     });
 
-    it('should not split Discord mentions', () => {
-      const content = 'Hello <@123456789012345678> and <@!987654321098765432> and <#111111111111111111> and <@&222222222222222222>';
-      const result = splitMessage(content, { ...defaultOptions, maxLength: 30 });
-      const value = assertOk(result);
+    it('keeps Discord mentions intact without losing characters', () => {
+      const mentions = ['<@123456789012345678>', '<@!987654321098765432>',
+        '<#111111111111111111>', '<@&222222222222222222>'];
+      const content = 'Hello ' + mentions.join(' and ');
+      const value = assertOk(splitMessage(content, { ...defaultOptions, maxLength: 30 }));
+      const parts = value.chunks.map(chunk => chunk.content);
+      assert.equal(parts.join(''), content);
+      for (const mention of mentions) assert.ok(parts.some(part => part.includes(mention)));
+    });
 
-      // Each mention should be intact
-      for (const chunk of value.chunks) {
-        // Check no partial mentions
-        const partialMentions = chunk.content.match(/<[@#!&]?\d{1,19}(?![0-9]>)/g);
-        assert.ok(!partialMentions, `Found partial mention in chunk: ${chunk.content}`);
-      }
+    it('rejects invalid limits and an indivisible grapheme that cannot fit', () => {
+      assertErr(splitMessage('hello', { maxLength: 0 }));
+      assertErr(splitMessage('hello', { maxLength: Number.NaN }));
+      assertErr(splitMessage('👨‍👩‍👧‍👦', { maxLength: 2 }));
     });
 
     it('should handle code fence splitting correctly', () => {
@@ -153,24 +154,26 @@ describe('safe-message-splitter', () => {
       const result = splitMessage(content, { ...defaultOptions, maxLength: 25 });
       const value = assertOk(result);
 
-      // Find chunk that continues the code fence
-      let foundContinuation = false;
-      for (let i = 1; i < value.chunks.length; i++) {
-        const chunk = value.chunks[i];
-        if (chunk && chunk.content.startsWith('```typescript\n')) {
-          foundContinuation = true;
-          break;
-        }
+      const opener = "```typescript\n";
+      const close = "```";
+      assert.ok(value.chunks.length > 1);
+      for (const chunk of value.chunks) {
+        assert.ok(chunk.content.startsWith(opener));
+        assert.ok(chunk.content.endsWith(close));
+        assert.ok(chunk.content.length <= 25);
       }
-      // If split inside code fence, next chunk should have fence opener with language
-      // (This depends on where the split occurs)
+      const recovered = value.chunks.map((chunk, i) =>
+        chunk.content.slice(opener.length, i === value.chunks.length - 1 ? -3 : -4)).join('');
+      assert.equal(recovered, content.slice(opener.length, -3));
     });
 
     it('should avoid starting chunk with punctuation', () => {
-      const content = 'Sentence one. Sentence two! Sentence three? Sentence four、';
+      const content = 'あいうえおかきくけこさしすせそたちつてと。次の文も長めに書いて分割を確認する、最後の文！';
       const result = splitMessage(content, { ...defaultOptions, maxLength: 20 });
       const value = assertOk(result);
 
+      assert.ok(value.chunkCount >= 2);
+      assert.strictEqual(value.chunks.map(c => c.content).join(''), content);
       for (let i = 1; i < value.chunks.length; i++) {
         const chunk = value.chunks[i];
         if (!chunk) continue;

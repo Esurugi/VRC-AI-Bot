@@ -1,0 +1,20 @@
+{
+  "guildId": "100000000000000001",
+  "announceChannelId": "100000000000000002",
+  "ltPanelChannelId": "100000000000000003",
+  "ticketCategoryId": "100000000000000004",
+  "operatorRoleIds": [
+    "100000000000000005"
+  ],
+  "timezone": "Asia/Tokyo",
+  "announceWeekday": 1,
+  "announceTime": "18:00",
+  "eventTime": "21:00",
+  "firstEventDate": "2026-01-05",
+  "skipDates": [],
+  "maxSlotsPerMeetup": 3,
+  "embedTemplatePath": "config/weekly-meetup-embed.template.json",
+  "vrcGroupUrl": "https://vrc.group/VRCAI.0943",
+  "vrcCalendarFormUrl": "https://vrceve.com/",
+  "meetupTitlePrefix": "AI集会"
+}

@@ -6,9 +6,11 @@ import {
   Client,
   GatewayIntentBits,
   TextChannel,
+  NewsChannel,
   ThreadChannel,
   ChannelType,
   PermissionFlagsBits,
+  OverwriteType,
   EmbedBuilder,
   MessageCreateOptions,
   AllowedMentionsTypes,
@@ -73,18 +75,17 @@ export class DiscordGatewayImpl implements DiscordGateway {
   private client: Client<boolean>;
   private ready = false;
   private readonly guildId: GuildId;
+  private readonly token: string;
   private readonly clock: Clock;
 
   constructor(config: DiscordGatewayConfig) {
     this.guildId = config.guildId;
+    this.token = config.token;
     this.clock = config.clock ?? { now: () => new Date() };
 
     this.client = new Client({
       intents: [
         GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildMessages,
-        GatewayIntentBits.MessageContent,
-        GatewayIntentBits.GuildMembers,
       ],
     });
 
@@ -99,11 +100,16 @@ export class DiscordGatewayImpl implements DiscordGateway {
 
   async login(): Promise<Result<void, string>> {
     try {
-      await this.client.login(this.client.token ?? '');
+      await this.client.login(this.token);
       return Result.ok(undefined);
     } catch (error) {
       return Result.err(`Login failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+  }
+
+  async stop(): Promise<void> {
+    this.ready = false;
+    await this.client.destroy();
   }
 
   getClient(): Client<boolean> {
@@ -197,8 +203,10 @@ export class DiscordGatewayImpl implements DiscordGateway {
     operatorRoleIds: RoleId[]
   ): Promise<Result<ChannelId, string>> {
     const guild = this.client.guilds.cache.get(this.guildId);
-    if (!guild) {
-      return Result.err(`Guild not found: ${this.guildId}`);
+    const bot = this.client.user;
+    if (!guild || !bot) return Result.err('Discord guild or bot is unavailable');
+    if (operatorRoleIds.some(roleId => String(roleId) === String(this.guildId))) {
+      return Result.err('The everyone role cannot be an operator');
     }
 
     try {
@@ -209,14 +217,22 @@ export class DiscordGatewayImpl implements DiscordGateway {
         permissionOverwrites: [
           {
             id: this.guildId,
+            type: OverwriteType.Role,
             deny: [PermissionFlagsBits.ViewChannel],
           },
           {
             id: userId,
+            type: OverwriteType.Member,
             allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory],
+          },
+          {
+            id: bot.id,
+            type: OverwriteType.Member,
+            allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageChannels],
           },
           ...operatorRoleIds.map(roleId => ({
             id: roleId,
+            type: OverwriteType.Role,
             allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.ReadMessageHistory, PermissionFlagsBits.ManageMessages],
           })),
         ],
@@ -235,19 +251,21 @@ export class DiscordGatewayImpl implements DiscordGateway {
     }
 
     try {
-      // Lock: remove SendMessages for @everyone (only for GuildText channels)
-      if (channel.type === ChannelType.GuildText && 'permissionOverwrites' in channel) {
-        await channel.permissionOverwrites.edit(channel.guild.roles.everyone, {
-          SendMessages: false,
-        });
+      if (channel.type !== ChannelType.GuildText || !this.client.user ||
+          !channel.permissionOverwrites.cache.get(channel.guild.id)?.deny.has(PermissionFlagsBits.ViewChannel)) {
+        return Result.err('Expected a private ticket text channel');
       }
-
-      // Archive: set thread archive (if thread) or just lock
-      if (channel.isThread()) {
-        await channel.setArchived(true, 'Ticket closed');
-      } else if (channel.type === ChannelType.GuildText) {
-        // For text channels, rename to archived- prefix
-        await channel.setName(`archived-${channel.name}`, 'Ticket archived');
+      for (const overwrite of channel.permissionOverwrites.cache.values()) {
+        if (overwrite.id === this.client.user.id) continue;
+        await channel.permissionOverwrites.edit(overwrite.id, {
+          SendMessages: false,
+          SendMessagesInThreads: false,
+          CreatePublicThreads: false,
+          CreatePrivateThreads: false,
+        }, { type: overwrite.type });
+      }
+      if (!channel.name.startsWith('archived-')) {
+        await channel.setName(('archived-' + channel.name).slice(0, 100), 'Ticket archived');
       }
 
       return Result.ok(undefined);
@@ -276,25 +294,16 @@ export class DiscordGatewayImpl implements DiscordGateway {
     return this.sendEmbedMessage(channelId, embed, content, options);
   }
 
-  private async getTextChannel(channelId: ChannelId): Promise<TextChannel | ThreadChannel | null> {
-    const channel = this.client.channels.cache.get(channelId);
-    if (!channel) {
-      // Try fetching
-      try {
-        const fetched = await this.client.channels.fetch(channelId);
-        if (fetched && (fetched.type === ChannelType.GuildText || fetched.type === ChannelType.GuildPublicThread || fetched.type === ChannelType.GuildPrivateThread)) {
-          return fetched as TextChannel | ThreadChannel;
-        }
-      } catch {
-        return null;
-      }
+  private async getTextChannel(channelId: ChannelId): Promise<TextChannel | NewsChannel | ThreadChannel | null> {
+    try {
+      const channel = this.client.channels.cache.get(channelId) ?? await this.client.channels.fetch(channelId);
+      if (!channel || !('guildId' in channel) || String(channel.guildId) !== String(this.guildId)) return null;
+      if (channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildAnnouncement ||
+          channel.type === ChannelType.GuildPublicThread || channel.type === ChannelType.GuildPrivateThread ||
+          channel.type === ChannelType.AnnouncementThread) return channel;
+      return null;
+    } catch {
       return null;
     }
-
-    if (channel.type === ChannelType.GuildText || channel.type === ChannelType.GuildPublicThread || channel.type === ChannelType.GuildPrivateThread) {
-      return channel as TextChannel | ThreadChannel;
-    }
-
-    return null;
   }
 }

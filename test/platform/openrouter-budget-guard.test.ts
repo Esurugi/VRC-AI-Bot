@@ -79,8 +79,7 @@ describe('InMemoryRateBudgetGuard', () => {
 
     // 21st request should be rate limited
     const check = await guard.checkBudget();
-    assertErr(check, 'Should be rate limited');
-    assert.strictEqual(check, 'rate_limited');
+    assert.strictEqual(assertErr(check, 'Should be rate limited'), 'rate_limited');
   });
 
   it('should reset minute window after 60 seconds', async () => {
@@ -89,7 +88,7 @@ describe('InMemoryRateBudgetGuard', () => {
       await guard.checkBudget();
       await guard.recordRequest('ok');
     }
-    assertErr(await guard.checkBudget(), 'rate_limited');
+    assert.strictEqual(assertErr(await guard.checkBudget()), 'rate_limited');
 
     // Advance time by 61 seconds
     clock.advance(61 * 1000);
@@ -102,28 +101,28 @@ describe('InMemoryRateBudgetGuard', () => {
   it('should track daily budget (JST)', async () => {
     // Make 50 requests (rpdLimit = 50)
     for (let i = 0; i < 50; i++) {
-      const check = await guard.checkBudget();
-      assertOk(check);
+      assertOk(await guard.checkBudget());
       await guard.recordRequest('ok');
+      clock.advance(61_000);
     }
 
     // 51st request should be budget exhausted
     const check = await guard.checkBudget();
-    assertErr(check, 'Should be budget exhausted');
-    assert.strictEqual(check, 'budget_exhausted');
+    assert.strictEqual(assertErr(check, 'Should be budget exhausted'), 'budget_exhausted');
   });
 
   it('should reset daily budget at JST midnight', async () => {
     // Exhaust daily limit
     for (let i = 0; i < 50; i++) {
-      await guard.checkBudget();
+      assertOk(await guard.checkBudget());
       await guard.recordRequest('ok');
+      clock.advance(61_000);
     }
-    assertErr(await guard.checkBudget(), 'budget_exhausted');
+    assert.strictEqual(assertErr(await guard.checkBudget()), 'budget_exhausted');
 
-    // Advance to next JST day (15 hours = 15 * 60 * 60 * 1000 ms from 00:00 UTC = 09:00 JST)
-    // JST midnight is 15:00 UTC
-    clock.setTime(new Date('2024-01-16T15:00:00Z')); // JST: 2024-01-17 00:00
+    clock.setTime(new Date('2024-01-15T14:59:59.999Z'));
+    assert.strictEqual(assertErr(await guard.checkBudget()), 'budget_exhausted');
+    clock.setTime(new Date('2024-01-15T15:00:00.000Z')); // JST 2024-01-16 00:00
 
     // Should be allowed again
     const result = await guard.checkBudget();
@@ -156,8 +155,9 @@ describe('InMemoryRateBudgetGuard', () => {
 
   it('should report degraded state when budget exhausted', async () => {
     for (let i = 0; i < 50; i++) {
-      await guard.checkBudget();
+      assertOk(await guard.checkBudget());
       await guard.recordRequest('ok');
+      clock.advance(61_000);
     }
 
     const status = await guard.getStatus();
@@ -230,28 +230,31 @@ describe('SqliteRateBudgetGuard', () => {
     }
 
     const check = await guard.checkBudget();
-    assertErr(check, 'rate_limited');
+    assert.strictEqual(assertErr(check), 'rate_limited');
   });
 
   it('should enforce daily limit', async () => {
     for (let i = 0; i < 50; i++) {
-      const check = await guard.checkBudget();
-      assertOk(check);
+      assertOk(await guard.checkBudget());
       await guard.recordRequest('ok');
+      clock.advance(61_000);
     }
 
     const check = await guard.checkBudget();
-    assertErr(check, 'budget_exhausted');
+    assert.strictEqual(assertErr(check), 'budget_exhausted');
   });
 
   it('should reset daily at JST midnight', async () => {
     for (let i = 0; i < 50; i++) {
-      await guard.checkBudget();
+      assertOk(await guard.checkBudget());
       await guard.recordRequest('ok');
+      clock.advance(61_000);
     }
-    assertErr(await guard.checkBudget(), 'budget_exhausted');
+    assert.strictEqual(assertErr(await guard.checkBudget()), 'budget_exhausted');
 
-    clock.setTime(new Date('2024-01-16T15:00:00Z')); // Next JST day
+    clock.setTime(new Date('2024-01-15T14:59:59.999Z'));
+    assert.strictEqual(assertErr(await guard.checkBudget()), 'budget_exhausted');
+    clock.setTime(new Date('2024-01-15T15:00:00.000Z'));
 
     const result = await guard.checkBudget();
     assertOk(result);
@@ -317,5 +320,39 @@ describe('Free model validation (from ports)', () => {
     const { validateFreeModel } = await import('../../src/platform/llm/ports.js');
     const result = validateFreeModel('openrouter/free-model');
     assert.ok(result.ok);
+  });
+
+  it('rejects paid model override in OpenRouterClient.complete without calling fetch', async () => {
+    const { OpenRouterClient } = await import('../../src/platform/llm/openrouter-client.js');
+    let fetchCalls = 0;
+    const client = new OpenRouterClient({
+      apiKey: 'test-key',
+      model: 'meta-llama/llama-3.1-8b-instruct:free',
+      rpmLimit: 20,
+      rpdLimit: 50,
+      clock: { now: () => new Date('2026-01-12T00:00:00Z') },
+      fetchImpl: (async () => {
+        fetchCalls++;
+        return new Response(JSON.stringify({
+          id: 'ok',
+          model: 'meta-llama/llama-3.1-8b-instruct:free',
+          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: 'hi' } }],
+        }), { status: 200 });
+      }) as typeof fetch,
+    });
+
+    const paidResult = await client.complete({
+      model: 'openai/gpt-4o',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    assert.strictEqual(paidResult.ok, false);
+    assert.strictEqual(fetchCalls, 0);
+
+    const freeResult = await client.complete({
+      model: 'google/gemma-2-9b-it:free',
+      messages: [{ role: 'user', content: 'hello' }],
+    });
+    assert.strictEqual(freeResult.ok, true);
+    assert.strictEqual(fetchCalls, 1);
   });
 });

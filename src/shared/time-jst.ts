@@ -86,7 +86,7 @@ export function addDays(isoDate: IsoDate, days: number): IsoDate {
  */
 export function resolveNextMondayIsoDate(isoDate: IsoDate): IsoDate {
   const base = parseIsoDateJst(isoDate);
-  const dayOfWeek = base.getUTCDay(); // 0=Sun, 1=Mon, ...
+  const dayOfWeek = getJstDateParts(base).dayOfWeek; // 0=Sun, 1=Mon, ...
   const daysUntilMonday = (dayOfWeek === 1) ? 0 : (8 - dayOfWeek) % 7;
   return addDays(isoDate, daysUntilMonday);
 }
@@ -160,11 +160,9 @@ export function isWithinAnnouncementWindow(
   now: Date,
   announceTime: string, // HH:mm JST
   eventTime: string, // HH:mm JST
-  announceWeekday: number, // 1=Mon
+  announceWeekday: number, // 0=Sun, 1=Mon, ...
   eventDate: IsoDate
 ): boolean {
-  const jstNow = toJst(now);
-  const nowParts = getJstDateParts(now);
   const announceTimeParts = announceTime.split(':');
   const eventTimeParts = eventTime.split(':');
   const announceHour = Number(announceTimeParts[0]);
@@ -172,22 +170,17 @@ export function isWithinAnnouncementWindow(
   const eventHour = Number(eventTimeParts[0]);
   const eventMinute = Number(eventTimeParts[1]);
 
-  // Check if today is announcement day
-  const isAnnounceDay = nowParts.dayOfWeek === announceWeekday;
-  if (!isAnnounceDay) return false;
+  const eventDayOfWeek = getJstDateParts(parseIsoDateJst(eventDate)).dayOfWeek;
+  const offset = (eventDayOfWeek - announceWeekday + 7) % 7;
+  const announceStartMs =
+    parseIsoDateJst(addDays(eventDate, -offset)).getTime() +
+    (announceHour * 60 + announceMinute) * 60_000;
+  const eventStartMs =
+    parseIsoDateJst(eventDate).getTime() +
+    (eventHour * 60 + eventMinute) * 60_000;
+  const nowMs = now.getTime();
 
-  const announceDateTime = new Date(Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day, announceHour - 9, announceMinute));
-  const eventDateTime = new Date(Date.UTC(nowParts.year, nowParts.month - 1, nowParts.day, eventHour - 9, eventMinute));
-
-  // Announcement window: from announceTime on announceWeekday to eventTime on eventDate (Monday)
-  const eventParts = eventDate.split('-');
-  const eventYear = Number(eventParts[0]);
-  const eventMonth = Number(eventParts[1]);
-  const eventDay = Number(eventParts[2]);
-  const eventDateTimeUtc = new Date(Date.UTC(eventYear, eventMonth - 1, eventDay, eventHour - 9, eventMinute));
-
-  const nowUtc = now;
-  return nowUtc >= announceDateTime && nowUtc < eventDateTimeUtc;
+  return nowMs >= announceStartMs && nowMs < eventStartMs;
 }
 
 /**
@@ -206,35 +199,12 @@ export function resolveNextWeeklyAnnouncementAt(
   const minute = Number(announceTimeParts[1]);
   const skipSet = new Set(skipDates);
 
-  // Start from the first event date's announcement day
-  let candidate = parseIsoDateJst(firstEventDate);
-  const announceDayOffset = (announceWeekday - 1 + 7) % 7; // days before Monday
-  candidate.setUTCDate(candidate.getUTCDate() - announceDayOffset);
-
-  const nowUtc = now;
-
-  // If candidate is in the past, find next valid occurrence
-  while (true) {
-    const candidateAnnounceUtc = new Date(Date.UTC(
-      candidate.getUTCFullYear(),
-      candidate.getUTCMonth(),
-      candidate.getUTCDate(),
-      hour - 9,
-      minute
-    ));
-
-    const candidateIso = formatIsoDateJst(new Date(candidate.getTime() + announceDayOffset * 24 * 60 * 60 * 1000));
-
-    if (candidateAnnounceUtc > nowUtc && !skipSet.has(candidateIso)) {
-      return candidateAnnounceUtc;
-    }
-
-    candidate.setUTCDate(candidate.getUTCDate() + 7);
-
-    // Safety limit: 1 year from now
-    if (candidateAnnounceUtc.getTime() > nowUtc.getTime() + 365 * 24 * 60 * 60 * 1000) {
-      return null;
-    }
+  const offset = (1 - announceWeekday + 7) % 7;
+  const horizon = now.getTime() + 365 * 86_400_000;
+  for (let event = resolveNextMondayIsoDate(firstEventDate); ; event = addDays(event, 7)) {
+    const at = parseIsoDateJst(addDays(event, -offset)).getTime() + (hour * 60 + minute) * 60_000;
+    if (!Number.isFinite(at) || at > horizon) return null;
+    if (at > now.getTime() && !skipSet.has(event)) return new Date(at);
   }
 }
 

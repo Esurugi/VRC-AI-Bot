@@ -3,10 +3,21 @@
 // Usage: pnpm discord:invite
 
 import { config } from 'dotenv';
+import { PermissionFlagsBits } from 'discord.js';
 config();
 
 const applicationId = process.env.DISCORD_APPLICATION_ID;
-const permissions = '274877982720'; // Basic bot permissions: Send Messages, Embed Links, Attach Files, Read Message History, Use Slash Commands, Manage Messages
+const permissions = (
+  PermissionFlagsBits.ViewChannel |
+  PermissionFlagsBits.SendMessages |
+  PermissionFlagsBits.ManageMessages |
+  PermissionFlagsBits.EmbedLinks |
+  PermissionFlagsBits.AttachFiles |
+  PermissionFlagsBits.ReadMessageHistory |
+  PermissionFlagsBits.MentionEveryone |
+  PermissionFlagsBits.ManageChannels |
+  PermissionFlagsBits.ManageRoles
+).toString();
 
 if (!applicationId || applicationId === 'replace-me') {
   console.error('Error: DISCORD_APPLICATION_ID not set in .env');

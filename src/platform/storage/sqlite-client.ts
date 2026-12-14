@@ -3,6 +3,7 @@
 // Dependencies: better-sqlite3, shared
 
 import Database from 'better-sqlite3';
+import { createHash } from 'node:crypto';
 import { mkdirSync, existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -89,15 +90,14 @@ export class SqliteClient {
         .filter((f: string) => f.endsWith('.sql'))
         .sort();
 
-      // Get already applied migrations
-      const applied = new Map<string, MigrationRecord>();
-      const rows = this.db.prepare('SELECT filename, checksum, applied_at FROM schema_migrations').all() as MigrationRecord[];
-      for (const row of rows) {
-        applied.set(row.filename, row);
-      }
-
-      // Apply pending migrations in a transaction
+      // Acquire the writer reservation before observing the migration ledger.
       const applyTx = this.db.transaction(() => {
+        const applied = new Map<string, MigrationRecord>();
+        const rows = this.db.prepare('SELECT filename, checksum, applied_at FROM schema_migrations').all() as MigrationRecord[];
+        for (const row of rows) {
+          applied.set(row.filename, row);
+        }
+
         for (const filename of files) {
           const filepath = resolve(this.migrationsDir, filename);
           const sql = readFileSync(filepath, 'utf-8');
@@ -122,7 +122,7 @@ export class SqliteClient {
         }
       });
 
-      applyTx();
+      applyTx.immediate();
       return Result.ok(undefined);
     } catch (error) {
       return Result.err(`Migration failed: ${error instanceof Error ? error.message : String(error)}`);
@@ -130,9 +130,8 @@ export class SqliteClient {
   }
 
   private computeChecksum(sql: string): string {
-    // Simple checksum: first 50 chars + length (deterministic, no crypto dependency)
-    const normalized = sql.replace(/\s+/g, ' ').trim();
-    return `${normalized.slice(0, 50)}|${normalized.length}`;
+    // Only normalize Windows line endings. SQL whitespace can be significant.
+    return 'sha256:' + createHash('sha256').update(sql.replace(/\r\n/g, '\n'), 'utf8').digest('hex');
   }
 
   /**

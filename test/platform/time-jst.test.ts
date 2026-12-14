@@ -118,9 +118,30 @@ describe('time-jst', () => {
       };
 
       const dates = resolveUpcomingEventDates(pastUtc, config, 2);
-      const firstDate = dates[0];
-      assert.ok(firstDate);
-      assert.ok(firstDate >= '2024-02-05'); // Next Monday after Feb 1
+      assert.deepStrictEqual(dates, ['2024-02-05', '2024-02-12']);
+    });
+  });
+
+  describe('isWithinAnnouncementWindow', () => {
+    it('accepts [18:00, 21:00) JST on the target Monday and rejects boundaries', () => {
+      const target = iso('2026-04-20');
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-20T17:59:59+09:00'), '18:00', '21:00', 1, target), false);
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-20T18:00:00+09:00'), '18:00', '21:00', 1, target), true);
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-20T20:59:59+09:00'), '18:00', '21:00', 1, target), true);
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-20T21:00:00+09:00'), '18:00', '21:00', 1, target), false);
+    });
+
+    it('rejects the same weekday in a different week', () => {
+      const target = iso('2026-04-20');
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-13T18:30:00+09:00'), '18:00', '21:00', 1, target), false);
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-27T18:30:00+09:00'), '18:00', '21:00', 1, target), false);
+    });
+
+    it('supports Sunday announcement day leading into Monday event', () => {
+      const target = iso('2026-04-20');
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-19T18:00:00+09:00'), '18:00', '21:00', 0, target), true);
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-20T20:59:59+09:00'), '18:00', '21:00', 0, target), true);
+      assert.strictEqual(isWithinAnnouncementWindow(new Date('2026-04-12T18:00:00+09:00'), '18:00', '21:00', 0, target), false);
     });
   });
 
@@ -141,14 +162,23 @@ describe('time-jst', () => {
       assert.strictEqual(announceAt!.toISOString(), '2024-01-29T03:00:00.000Z');
     });
 
+    it('uses the previous Sunday in JST even across the UTC date boundary', () => {
+      const now = new Date('2024-01-13T00:00:00Z');
+      const next = resolveNextWeeklyAnnouncementAt(now, '00:30', 0, iso('2024-01-15'), []);
+      assert.equal(next?.toISOString(), '2024-01-13T15:30:00.000Z');
+    });
+
+    it('keeps week 52 when it falls just inside the one-year horizon', () => {
+      const now = new Date('2024-01-15T00:00:00Z');
+      const skips = Array.from({ length: 52 }, (_, i) => addDays(iso('2024-01-15'), i * 7));
+      const next = resolveNextWeeklyAnnouncementAt(now, '12:00', 1, iso('2024-01-15'), skips);
+      assert.equal(next?.toISOString(), '2025-01-13T03:00:00.000Z');
+    });
+
     it('should return null if no dates found within year', () => {
       const now = new Date('2024-01-15T00:00:00Z');
       // All dates skipped for a year
-      const skipDates = Array.from({ length: 52 }, (_, i) => {
-        const d = new Date('2024-01-15');
-        d.setDate(d.getDate() + i * 7);
-        return iso(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`);
-      });
+      const skipDates = Array.from({ length: 53 }, (_, i) => addDays(iso('2024-01-15'), i * 7));
       const announceAt = resolveNextWeeklyAnnouncementAt(now, '12:00', 1, iso('2024-01-15'), skipDates);
       assert.strictEqual(announceAt, null);
     });
