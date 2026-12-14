@@ -62,7 +62,7 @@ export interface OpenRouterClientConfig {
 
 export function validateFreeModel(model: string): Result<void, string> {
   if (!(/^[^\s:]+:free$/.test(model) || model === 'openrouter/free')) {
-    return Result.err(`Model must be a free model (ending with :free or openrouter/free): ${model}`);
+    return Result.err('Model must be a free model (ending with :free or openrouter/free)');
   }
   return Result.ok(undefined);
 }

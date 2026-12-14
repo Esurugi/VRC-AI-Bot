@@ -1,53 +1,25 @@
-import { Events, type Interaction } from 'discord.js';
+import { Events, type Interaction, type Message } from 'discord.js';
 import type { DiscordGatewayImpl } from '../platform/discord/discord-gateway.js';
+import { WORKFLOW_SWITCH_COMMAND_NAME } from '../platform/discord/ops-commands.js';
 import type { Result } from '../shared/types.js';
+import {
+  createQuestions,
+  type QuestionAnswer,
+  type QuestionPacket,
+  type QuestionProcessor,
+  type QuestionRequest,
+  type QuestionRuntimeConfig,
+  type QuestionSource,
+} from './phase2-questions.js';
 
-export interface QuestionRequest {
-  messageId: string;
-  replyToId: string;
-  attachmentIds: string[];
-  question: string;
-  generation: number;
-  progress: (fact: string) => Promise<void>;
-}
-
-export interface QuestionAnswer {
-  body: string;
-  claims?: { text: string; source?: string; contrary?: boolean }[];
-}
-
-export type QuestionProcessor = (request: QuestionRequest) => Promise<QuestionAnswer>;
-
-export interface QuestionPacket {
-  channelId: string;
-  messageId: string;
-  content: string;
-  kind: 'progress' | 'answer' | 'stopped' | 'complete';
-  allowedMentions: {
-    parse: string[];
-    repliedUser: boolean;
-    users?: string[];
-    roles?: string[];
-  };
-}
-
-export interface QuestionSource {
-  id: string;
-  url: string;
-  kind: 'original' | 'practice';
-  body?: string;
-  snippet?: string;
-}
-
-export interface QuestionRuntimeConfig {
-  channelIds: string[];
-  now: () => number;
-  classify: (text: string) => Promise<'explain' | 'research'>;
-  explain: QuestionProcessor;
-  research: QuestionProcessor;
-  sources: () => Promise<QuestionSource[]>;
-  send: (packet: QuestionPacket) => Promise<void>;
-}
+export type {
+  QuestionAnswer,
+  QuestionPacket,
+  QuestionProcessor,
+  QuestionRequest,
+  QuestionRuntimeConfig,
+  QuestionSource,
+};
 
 export interface Runtime {
   gateway: Pick<DiscordGatewayImpl, 'login' | 'isReady' | 'getClient' | 'stop'>;
@@ -56,11 +28,17 @@ export interface Runtime {
   handle: (interaction: Interaction) => Promise<void>;
   tick: () => Promise<Result<string, string>>;
   close: () => void;
-  /** Optional Phase 2 Q&A runtime seam (unimplemented in minimal stub). */
+  /** Optional Phase 2 Q&A runtime configuration (omitted in Phase 1 default mode). */
   questions?: QuestionRuntimeConfig;
 }
 
 export async function start(runtime: Runtime) {
+  const questions = runtime.questions
+    ? createQuestions(runtime.questions, runtime.guildId, runtime.applicationId)
+    : undefined;
+  function message(input: Message) {
+    if (questions) track(() => questions.message(input));
+  }
   const { gateway } = runtime;
   const client = gateway.getClient();
   const jobs = new Set<Promise<void>>();
@@ -74,6 +52,10 @@ export async function start(runtime: Runtime) {
     void job.then(() => jobs.delete(job));
   }
   function receive(input: Interaction) {
+    if (questions && input.isChatInputCommand() && input.commandName === WORKFLOW_SWITCH_COMMAND_NAME) {
+      track(() => questions.change(input));
+      return;
+    }
     track(() => runtime.handle(input));
   }
   function pulse() {
@@ -89,6 +71,10 @@ export async function start(runtime: Runtime) {
     return stopping ??= (async () => {
       clearInterval(timer);
       client.off(Events.InteractionCreate, receive);
+      if (questions) {
+        client.off(Events.MessageCreate, message);
+        questions.close();
+      }
       await Promise.allSettled(jobs);
       try { await gateway.stop(); } finally { runtime.close(); }
     })();
@@ -112,6 +98,7 @@ export async function start(runtime: Runtime) {
       throw new Error(`Bot is not a member of configured guild ${runtime.guildId}`);
     }
     client.on(Events.InteractionCreate, receive);
+    if (questions) client.on(Events.MessageCreate, message);
     timer = setInterval(pulse, 60_000);
     pulse();
     return stop;

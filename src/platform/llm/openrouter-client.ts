@@ -86,19 +86,24 @@ export class OpenRouterClient implements LlmClient {
         }),
       });
 
-      const data = await response.json() as OpenRouterResponse;
       const latencyMs = Date.now() - startTime;
+      const redact = (s: string) => (this.config.apiKey ? s.split(this.config.apiKey).join('[REDACTED]') : s);
 
-      if (!response.ok) {
-        const errorMsg = data.error?.message ?? `HTTP ${response.status}`;
+      if (response.status === 429) {
+        await response.body?.cancel().catch(() => undefined);
+        this.lastError = 'rate_limited';
+        return Result.err('rate_limited');
+      }
+
+      const data = (await response.json()) as OpenRouterResponse;
+
+      if (!response.ok || data.error) {
+        const errorMsg = redact(data.error?.message ?? `HTTP ${response.status}`);
         this.lastError = errorMsg;
-        if (response.status === 429) {
-          return Result.err('rate_limited');
-        }
         return Result.err(`OpenRouter API error: ${errorMsg}`);
       }
 
-      const choice = data.choices[0];
+      const choice = Array.isArray(data.choices) ? data.choices[0] : undefined;
       if (!choice) {
         return Result.err('No response choices from OpenRouter');
       }
@@ -119,7 +124,8 @@ export class OpenRouterClient implements LlmClient {
         latencyMs,
       });
     } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error);
+      const raw = error instanceof Error ? error.message : String(error);
+      this.lastError = this.config.apiKey ? raw.split(this.config.apiKey).join('[REDACTED]') : raw;
       return Result.err(`OpenRouter request failed: ${this.lastError}`);
     }
   }

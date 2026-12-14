@@ -23,6 +23,9 @@ config/ops-config.json
 config/ops-config.*.json
 !config/ops-config.example.json
 !config/ops-config.test.example.json
+config/phase2-config.json
+config/phase2-config.*.json
+!config/phase2-config.example.json
 
 # Build output
 dist/

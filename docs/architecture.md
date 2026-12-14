@@ -1,6 +1,6 @@
-# VRC-AI-Bot 全面刷新 Phase 1：疎結合アーキテクチャ設計書
+# VRC-AI-Bot 全面刷新：疎結合アーキテクチャ設計書（Phase 1 + Phase 2 実装正本）
 
-> **前提**：本書は `docs/requirements.md`（確定版 USDM 正本）と対をなす Phase 1 実装済みアーキテクチャ設計正本です。公開境界・依存制約・データ契約・マイグレーション構成・品質要求を実コードと一致する最新状態で定義します。
+> **前提**：本書は `docs/requirements.md`（確定版 USDM 正本）と対をなす実装済みアーキテクチャ設計正本です。Phase 1（運営コア）および Phase 2（知見・質問・ガバナンス・OpenRouter 永続 SQLite 予算・再試行台帳・統合配線）の公開境界・依存制約・データ契約・マイグレーション構成・品質要求を実コードと一致する最新状態で定義します。
 
 ---
 
@@ -24,7 +24,7 @@
 | カテゴリ | 対象 | 理由 |
 |----------|------|------|
 | **Codex App Server** | `implementation/src/codex/app-server-client.ts`（3,215 行）、関連プロセス起動・Windows ラッパー・namespace sandbox probe・プロンプトハードコード等 | OpenRouter `:free` 移行で不要。全面刷新の前提。 |
-| **旧マイグレーション** | `implementation/migrations/001`〜`019`（19 本、累積・非冪等・チェックサムなし） | Phase 1 最小 3 本（`001_initial_v2.sql` / `002_lt_proposals.sql` / `003_delivery_attempts.sql`）＋ SHA-256 チェックサム検証へ刷新。 |
+| **旧マイグレーション** | `implementation/migrations/001`〜`019`（19 本、累積・非冪等・チェックサムなし） | 新規マイグレーション `001`〜`007`＋ SHA-256 チェックサム検証へ刷新。 |
 | **生成コード** | `implementation/src/codex/generated/` 485 ファイル（未使用） | Codex CLI 依存除去で不要。 |
 | **Docker/Codex 運用** | `scripts/docker/codex-*`、Codex 認証永続化・volume 周り | OCI Always Free 常時稼働向け軽量構成へ移行。 |
 | **旧互換シム群** | `legacy mode` 直指定、`redirect_to_forum_research`、`directed_help_chat`、`question_marker`、`knowledge/runtime-ops.ts`、`ForumFirstTurnPreprocessor`、`OverrideSessionRepository.failClosedAllActive`、1行再 export シム（`src/app/*.ts` 5 本）等 | 後方互換を徹底廃棄（決定ログ 2026-03-12T18:30、2026-06-23T17:27）。 |
@@ -43,202 +43,148 @@
 
 ## 2. ディレクトリ構造と層間片方向依存ルール
 
-### 2.1 実ディレクトリ構成（Phase 1 実装済み）
+### 2.1 実ディレクトリ構成（Phase 1 + Phase 2 実装済み）
 
 ```
 config/
 ├── ops-config.example.json             # 運営設定サンプル（1ギルド1DB前提・仮ID）
 ├── ops-config.test.example.json        # 隔離テストギルド用サンプル（.gitignore の ops-config.test.json 元）
+├── phase2-config.example.json          # Phase 2 外部設定サンプル（未決5群の安全な暫定既定値・トークンなし）
 └── weekly-meetup-embed.template.json   # 週次告知 Embed テンプレート
 
 migrations/
 ├── 001_initial_v2.sql                  # 初期スキーマ（meetup_occurrences, lt_tickets, lt_registrations 等）
 ├── 002_lt_proposals.sql                # 版付き公開提案テーブル（lt_proposals）
-└── 003_delivery_attempts.sql           # 配信試行キー台帳（delivery_attempts、TTLなし）
+├── 003_delivery_attempts.sql           # 配信試行キー台帳（delivery_attempts、TTLなし）
+├── 004_llm_request_reservations.sql    # OpenRouter 無料枠の事前予約台帳（llm_request_reservations）
+├── 005_retry_ledger.sql                # 永続再試行・送信不明保留台帳（retry_ledger）
+├── 006_phase2_knowledge.sql            # 知見本文＋FTS5 trigram 索引＋同期トリガー（knowledge_documents, knowledge_fts）
+└── 007_phase2_governance.sql           # ガバナンス永続テーブル（governance_drafts/approvals/posts/incidents）
 
 src/
 ├── shared/                             # 純粋・外部依存なし
 │   ├── index.ts
 │   ├── types.ts                        # Result<T,E>、Brand型、Clock、IDパース、ID生成
 │   └── time-jst.ts                     # JST純粋関数（週次回数、告知窓判定、ISO変換等）
-├── ports/                              # Phase 2/3 拡張ポート（契約のみ・shared のみ依存）
+├── ports/                              # 拡張ポート契約（shared のみ依存）
 │   ├── index.ts
-│   ├── knowledge.ts                    # 知見保存・検索ポート
-│   ├── qa.ts                           # 質問・調査ポート
+│   ├── knowledge.ts
+│   ├── qa.ts
 │   ├── chat-persona.ts                 # 雑談ペルソナポート（Phase 3 独立境界・ティラピコ口調 B 専用）
-│   └── governance.ts                   # 権限・違反・自己改造起票ポート
+│   └── governance.ts
 ├── core/
 │   ├── index.ts
-│   └── ops/                            # 運営コア（I/O・discord.js・SQLite・LLM 一切禁止）
-│       ├── index.ts
-│       ├── domain/                     # 純粋ドメイン（shared, domain のみ依存）
-│       │   ├── index.ts
-│       │   ├── types.ts                # 設定・レコード型・公開エクスポート型
-│       │   ├── lt-ticket.ts            # LT 認可文脈・版付き提案・狭い永続化契約（LtStore）
-│       │   ├── schedule.ts             # JST 月曜・枠番号・開催前検証
-│       │   ├── public-export.ts        # 確定済み LT の明示ホワイトリスト投影（publicEntry）
-│       │   ├── announcement.ts         # 週次告知テンプレート検証・Embed 組立
-│       │   ├── opening-notice.ts       # Discord 開場告知 Embed 組立
-│       │   └── vrc-calendar.ts         # VRC イベントカレンダー手動提出用 JSON 生成
-│       ├── ports/                      # core/ops 専用ポート（shared, domain のみ依存）
-│       │   ├── index.ts
-│       │   ├── ops-repository.ts       # 汎用永続化ポート契約
-│       │   ├── publication-repository.ts # 配信試行・告知・カレンダー・公開投影用ポート
-│       │   └── discord-ops-port.ts     # Discord 通知・送信ポート
-│       └── services/                   # 運営コアアプリケーションサービス（shared, core/ops のみ依存）
-│           ├── index.ts
-│           ├── lt-ticket-service.ts    # 認可・入力検証・LT チケット操作調停
-│           └── publication-service.ts  # 週次告知・開場告知・カレンダー準備・公開エクスポート調停
+│   ├── ops/                            # 運営コア（I/O・discord.js・SQLite・LLM 一切禁止）
+│   │   ├── domain/                     # 純粋ドメイン（shared, domain のみ依存）
+│   │   ├── ports/                      # core/ops 専用ポート（shared, domain のみ依存）
+│   │   └── services/                   # LtTicketService / PublicationService
+│   └── governance/                     # Phase 2 ガバナンスドメイン（外部 import ゼロ・GovernanceStore ポート）
+│       └── governance.ts               # 非公開下書き承認・違反段階・誤判定取消（通常Botからの実行/公開なし）
 ├── platform/                           # 外部システムアダプタ（main/app へ逆依存禁止）
-│   ├── index.ts
+│   ├── phase2-settings.ts              # Phase 2 未決5群の単一 zod 設定パーサ（起動・doctor・command-registry 共通）
+│   ├── retry-ledger.ts                 # 永続再試行台帳アダプタ（migration 005）
 │   ├── storage/
-│   │   ├── index.ts
 │   │   ├── sqlite-client.ts            # SQLite 接続・schema_migrations 単一所有・SHA-256 検証・IMMEDIATE TX
-│   │   ├── sqlite-publication-repository.ts # 公開投影・配信試行予約/確定/不明保留・カレンダー永続化
+│   │   ├── sqlite-publication-repository.ts
 │   │   └── repositories/
-│   │       ├── index.ts
-│   │       └── sqlite-ops-repository.ts # LT チケット・版付き提案・排他即確定・調整/取消/終了
+│   │       ├── sqlite-ops-repository.ts
+│   │       └── sqlite-governance-store.ts # ガバナンス SQLite 永続化ストア（migration 007）
+│   ├── network/
+│   │   └── public-knowledge-transport.ts # SSRF防御・DNS再検証・自動リダイレクト禁止・サイズ上限付き HTTPS 公開取得
 │   ├── discord/
-│   │   ├── index.ts
-│   │   ├── bot-permissions.ts          # Phase 1 必須権限ビット・Intents・ギルド固定招待 URL 単一正本
-│   │   ├── command-registry.ts         # ギルド限定スラッシュコマンド登録/消去 CLI（/open, /ops の 2 コマンドのみ・グローバル禁止）
-│   │   ├── discord-gateway.ts          # Discord.js 薄いアダプタ（最小 Intent: Guilds、Events.ClientReady、明示 OverwriteType ACL）
-│   │   ├── ops-commands.ts             # /open・/ops スラッシュコマンド定義（短い英語名＋完全日本語説明）
-│   │   ├── ops-messages.ts             # 日本語ステータス表記・具体的エラー案内・Embed 変換
-│   │   ├── ops-modals.ts               # 完全日本語モーダル定義（申請下書き・提案・調整・取消・開催回・日付入力）
-│   │   ├── ops-ui.ts                   # Ephemeral 運営/チケットメニュー・月曜セレクト・カレンダー切替ボタン構築
-│   │   ├── ops-ticket-interactions.ts  # 専用プライベート LT チケット操作（即時登録・下書き・提案・確定・調整・取消・1操作終了アーカイブ）
-│   │   ├── ops-interaction-handler.ts  # /open・/ops・ボタン・セレクト・モーダル入口と ACL 検証・安全失敗ログ
+│   │   ├── bot-permissions.ts          # 必須権限ビット・Phase 1/Phase 2 Intents・ギルド固定招待 URL
+│   │   ├── command-registry.ts         # ギルド限定コマンド登録/消去（既定: /open,/ops、Phase 2有効時: +/workflow-switch）
+│   │   ├── discord-gateway.ts          # 単一 Discord.js Gateway（既定: Guilds、Phase 2有効時: +GuildMessages, MessageContent）
+│   │   ├── ops-commands.ts             # /open・/ops・/workflow-switch 共通コマンド契約
+│   │   ├── ops-messages.ts / ops-modals.ts / ops-ui.ts / ops-ticket-interactions.ts
+│   │   ├── ops-interaction-handler.ts  # 運営コア操作入口＋Phase 2 UI フック
+│   │   ├── phase2-governance-ui.ts     # Phase 2 保守下書き確認承認・審査記録/誤判定取消 Ephemeral 日本語 UI
 │   │   ├── safe-message-splitter.ts    # コードフェンス・サロゲート・URL・メンション保護長文分割
 │   │   └── print-invite.ts
-│   └── llm/                            # OpenRouter :free 基盤（Phase 2/3 向け・main.ts から非到達）
-│       ├── index.ts
-│       ├── openrouter-client.ts
+│   └── llm/                            # OpenRouter :free 基盤（main.ts から非到達）
+│       ├── openrouter-client.ts        # :free / openrouter/free 厳格検証＋共有永続予算注入
+│       ├── request-budget.ts           # createSqliteRequestBudget（migration 004 事前予約）
 │       ├── rate-budget-guard.ts
 │       └── ports.ts
-├── app/                                # Composition Root 補助（設定検証・DI・ライフサイクル・隔離テスト CLI）
-│   ├── config.ts                       # zod 厳密設定検証・安全送信先チェック
-│   ├── container.ts                    # SQLite マイグレーション適用と各サービス組立
-│   ├── doctor.ts                       # 隔離テスト事前点検 CLI（オフライン既定・--check-discord 読取専用）
-│   ├── env.ts                          # .env / --env 読込・プレースホルダー判定・秘密値伏字化
-│   ├── lifecycle.ts                    # 起動時身元検証・定期 tick・Graceful Shutdown
-│   └── reset-test-db.ts                # テスト用 SQLite DB 安全リセット CLI（本番パス拒否・--yes 必須）
-├── index.ts
-└── main.ts                             # 実行エントリポイント
-
-test/
-├── app/
-│   └── doctor-and-reset-db.test.ts     # env・doctor（オフライン/読取プローブ）・resetTestDb 検証
-├── architecture/
-│   └── dependency-boundaries.test.ts   # AST ベースの層間依存・LLM非依存・非循環検証
-├── core/ops/
-│   └── lt-ticket-concurrency.test.ts   # 実ファイル SQLite 2接続競合・旧版提案・ロールバック検証
-├── integration/
-│   ├── ops-e2e-sqlite.test.ts          # 擬似 Discord + 実 SQLite の Phase 1 通貫・再起動・LLM停止検証
-│   └── ops-ux-ephemeral.test.ts        # /open・/ops 2コマンド構成・日本語Ephemeral UI・テスト導線本番非表示・具体的エラー検証
-├── ops/
-│   ├── publication-fixture.ts
-│   ├── public-export-boundary.test.ts  # 非公開目印の非漏洩・ホワイトリスト投影検証
-│   ├── vrc-calendar-and-opening.test.ts # カレンダー手動状態管理・開場配信試行キー検証
-│   └── weekly-announcement.test.ts     # 月曜 18:00-21:00 JST 窓・補完・休会・不明保留検証
-└── platform/
-    ├── discord-command-registry.test.ts # ギルド限定コマンド登録/消去・dry-run・権限・トークン非露出検証
-    ├── openrouter-budget-guard.test.ts
-    ├── safe-message-splitter.test.ts
-    ├── sqlite-client.test.ts
-    ├── time-jst.test.ts
-    └── types.test.ts
+├── app/                                # Composition Root 補助
+│   ├── config.ts / container.ts / doctor.ts / env.ts / lifecycle.ts / reset-test-db.ts
+│   ├── phase2-settings.ts              # platform/phase2-settings.ts の再エクスポート
+│   ├── phase2-knowledge.ts             # 知見保存（検証後保存）・FTS5検索・可視性分離サービス
+│   ├── phase2-questions.ts             # 明示呼びかけ・世代切替・出典番号/反証/未確認・安全分割
+│   └── phase2-runtime.ts               # Phase 2 統合 composition root ファクトリ（共有SQLite予算・縮退耐性）
+├── main.ts                             # Phase 1 運営コア単体エントリ（platform/llm 非到達を AST 保証）
+└── phase2-main.ts                      # Phase 2 統合起動エントリ（単一 Gateway 上で Phase 1 + Phase 2 駆動）
 ```
 
 ### 2.2 層間依存ルール（Mermaid 依存図）
 
 ```mermaid
 graph TD
-    subgraph Entry["main.ts & app/ (Composition Root)"]
-        M[main.ts]
-        A1[app/config.ts]
-        A2[app/container.ts]
-        A3[app/lifecycle.ts]
+    subgraph Entry["Composition Roots & app/"]
+        M1["main.ts (Phase 1 運営コア単体)"]
+        M2["phase2-main.ts (Phase 2 統合起動)"]
+        A1[app/config.ts / container.ts / lifecycle.ts]
+        A2["app/phase2-runtime.ts / knowledge / questions"]
     end
 
     subgraph CoreOps["core/ops/ (運営コア・LLM非依存)"]
-        subgraph CoreServices["services/"]
-            CS1[lt-ticket-service.ts]
-            CS2[publication-service.ts]
-        end
-        subgraph CorePorts["ports/"]
-            CP1[ops-repository.ts]
-            CP2[publication-repository.ts]
-            CP3[discord-ops-port.ts]
-        end
-        subgraph CoreDomain["domain/ (Pure Domain)"]
-            CD1[types.ts / lt-ticket.ts / schedule.ts]
-            CD2[public-export.ts / announcement.ts / opening-notice.ts / vrc-calendar.ts]
-        end
+        CS[services / ports / domain]
+    end
+
+    subgraph CoreGov["core/governance/ (外部依存ゼロ)"]
+        CG["governance.ts (GovernanceStore Port)"]
     end
 
     subgraph Platform["platform/ (External Adapters)"]
-        subgraph PlatformStorage["storage/"]
-            PS1[sqlite-client.ts]
-            PS2[repositories/sqlite-ops-repository.ts]
-            PS3[sqlite-publication-repository.ts]
-        end
-        subgraph PlatformDiscord["discord/"]
-            PD1[discord-gateway.ts]
-            PD2[ops-interaction-handler.ts]
-            PD3[safe-message-splitter.ts]
-        end
-        subgraph PlatformLLM["llm/ (Phase 2/3 用・main.ts から非到達)"]
-            PL1[openrouter-client.ts]
-            PL2[rate-budget-guard.ts]
-            PL3[ports.ts]
-        end
+        PSet[phase2-settings.ts]
+        PStor["storage/ (SQLite 001-007 + GovernanceStore)"]
+        PNet["network/ (SSRF保護・IPピン留め公開取得)"]
+        PDisc["discord/ (Gateway + Ops/Phase2 Ephemeral UI)"]
+        PLlm["llm/ (OpenRouter :free + SQLite事前予約予算)"]
     end
 
-    subgraph Ports["ports/ (Phase 2/3 Extension - Contracts Only)"]
-        P1[knowledge.ts / qa.ts / chat-persona.ts / governance.ts]
+    subgraph Ports["ports/ (Phase 3 独立境界)"]
+        PChat["chat-persona.ts (ティラピコ口調 B)"]
     end
 
     subgraph Shared["shared/ (Zero Deps)"]
         S1[types.ts / time-jst.ts]
     end
 
-    M --> A1
-    M --> A2
-    M --> A3
-    M --> PlatformDiscord
-    A1 --> CoreDomain
-    A1 --> Shared
-    A2 --> CoreServices
-    A2 --> PlatformStorage
-    A3 --> PlatformDiscord
+    M1 --> A1
+    M1 --> PDisc
+    M1 --> PSet
+    M2 --> A2
+    A2 --> A1
+    A2 --> CoreGov
+    A2 --> PStor
+    A2 --> PNet
+    A2 --> PDisc
+    A2 --> PLlm
+    A2 --> PSet
+    A1 --> CoreOps
+    A1 --> PStor
+    A1 --> PDisc
 
-    CoreServices --> CorePorts
-    CoreServices --> CoreDomain
-    CoreServices --> Shared
-    CorePorts --> CoreDomain
-    CorePorts --> Shared
-    CoreDomain --> Shared
-
-    PlatformStorage --> CorePorts
-    PlatformStorage --> CoreDomain
-    PlatformStorage --> Shared
-    PlatformDiscord --> CoreServices
-    PlatformDiscord --> CorePorts
-    PlatformDiscord --> CoreDomain
-    PlatformDiscord --> Shared
-    PlatformLLM --> Shared
+    PStor --> CoreOps
+    PStor --> CoreGov
+    PDisc --> CoreOps
+    PDisc --> CoreGov
+    PDisc --> PSet
+    PLlm --> Shared
+    PNet --> Shared
+    CoreOps --> Shared
+    CoreGov --> Shared
     Ports --> Shared
 
-    style PlatformLLM fill:#ffcccc,stroke:#ff0000
+    style PLlm fill:#ffcccc,stroke:#ff0000
     style CoreOps fill:#ccffcc,stroke:#00aa00
+    style CoreGov fill:#e6f2ff,stroke:#0055aa
 
-    CoreOps -.->|FORBIDDEN| PlatformLLM
-    CoreOps -.->|FORBIDDEN| Ports
-    CoreDomain -.->|FORBIDDEN| PlatformStorage
-    CoreDomain -.->|FORBIDDEN| PlatformDiscord
-    CorePorts -.->|FORBIDDEN| PlatformStorage
-    CorePorts -.->|FORBIDDEN| PlatformDiscord
+    M1 -.->|FORBIDDEN| PLlm
+    CoreOps -.->|FORBIDDEN| PLlm
+    CoreOps -.->|FORBIDDEN| CoreGov
+    CoreGov -.->|FORBIDDEN| Platform
     Platform -.->|FORBIDDEN| Entry
 ```
 
@@ -250,12 +196,13 @@ graph TD
 | `core/ops/**` → `platform/**` / `ports/**` / 外部パッケージ | 同上 | 同上 |
 | `core/ops/domain/**` → `core/ops/ports/**` / `core/ops/services/**` | 同上 | 同上 |
 | `core/ops/ports/**` → `core/ops/services/**` / `platform/**` | 同上 | 同上 |
-| `platform/**` → `app/**` / `main.ts` | 同上 | 同上 |
-| `main.ts` からの到達グラフ → `platform/llm/**` | 同上（Phase 1 運営コアの LLM 非依存を静的証明） | 同上 |
+| `core/governance/**` → `platform/**` / `core/ops/**` / 外部パッケージ | `test/architecture/dependency-boundaries.test.ts` | `pnpm test` 失敗 |
+| `platform/**` → `app/**` / `main.ts` / `phase2-main.ts` | 同上 | 同上 |
+| `main.ts` からの到達グラフ → `platform/llm/**` | 同上（Phase 1 運営コア単体エントリの LLM 非依存を静的証明） | 同上 |
 | 循環依存（`src/**` 全モジュール間） | 同上（DFS サイクル検出） | 同上 |
-| 神ファイル上限（500 行超） | コードレビュー・ファイル単位点検 | 分割必須 |
+| 神ファイル上限（500 行超） | `test/architecture/phase2-source-budget.test.ts`（機械検証） | `pnpm test` 失敗 |
 
-> **注**：`ports/` 配下は Phase 2/3 実装時に具象化されますが、**契約（型・インターフェース）のみ**を Phase 1 で定義し、`shared/` のみに依存させます。運営コア（`core/ops/`）は拡張ポートを**呼ばない**。
+> **注**：Phase 2 の統合起動は独立した composition root（`src/phase2-main.ts` ＋ `src/app/phase2-runtime.ts`）に分離されており、Phase 1 単体エントリ `src/main.ts` からの `platform/llm/**` 非到達制約を一切緩めずに、単一 Gateway 接続・単一 SQLite 上で運営コアと Phase 2 機能を統合駆動します。
 
 ---
 
@@ -294,7 +241,8 @@ graph LR
 ```
 
 - **`core/ops/`** および **`src/main.ts`（Phase 1 エントリポイント）** は `platform/llm/` を一切 import しない。
-- OpenRouter `:free` 予算制御：`platform/llm/rate-budget-guard.ts` で **分単位（20 req/分）**、**日単位（50 req/日・JST）** の二重制御と非 `:free` モデルの拒否を実装済み。
+- **`src/phase2-main.ts`（Phase 2 統合エントリポイント）** では、`OPENROUTER_API_KEY` と `OPENROUTER_FREE_MODEL` が有効な場合のみ、共有永続 SQLite ベースの `createSqliteRequestBudget`（`migrations/004_llm_request_reservations.sql`）を注入して `OpenRouterClient` を生成する。API キー未設定・分/JST 日枠枯渇・障害時も運営コアは 100% 稼働を継続する。
+- OpenRouter `:free` 予算制御：`platform/llm/ports.ts`（`openrouter/free` 完全一致または `:free` サフィックスのみ許可）および `platform/llm/request-budget.ts` で **分単位（20 req/分）**、**日単位（50 req/日・JST）** の原子的予約制御を実装済み。
 
 ### 3.2 雑談モジュール独立分離境界（マイクロサービス的疎結合契約）
 
@@ -310,9 +258,9 @@ graph LR
 
 ## 4. データモデル・マイグレーション構成と公開投影境界
 
-### 4.1 マイグレーション構成（3 本・SHA-256 整合性検証）
+### 4.1 マイグレーション構成（7 本・SHA-256 整合性検証）
 
-`SqliteClient`（`src/platform/storage/sqlite-client.ts`）が `schema_migrations` 台帳テーブルを単一所有し、初回適用時に作成・改行正規化後の SHA-256 チェックサムを記録する。適用済みマイグレーションの改変（同一文字数改変含む）は起動時に検出して拒否し、途中の SQL 失敗時は先行 DDL と適用記録をロールバックする。
+`SqliteClient`（`src/platform/storage/sqlite-client.ts`）が `schema_migrations` 台帳テーブルを単一所有し、初回適用時に作成・改行正規化後の SHA-256 チェックサムを記録する。適用済みマイグレーション（`001`〜`007`）の改変は起動時に検出して拒否し、途中の SQL 失敗時は先行 DDL と適用記録をロールバックする。
 
 #### 1) `migrations/001_initial_v2.sql`（初期スキーマ）
 - `meetup_occurrences`: JST 月曜開催回マスタ（`event_date PK`, `meetup_number`, `title_override`, `note_override`, `is_skipped`, `updated_at`）
@@ -359,6 +307,19 @@ CREATE TABLE delivery_attempts (
 - 送信が有効なメッセージ ID 付きで成功した場合のみ、同一トランザクションで `delivery_attempts.state = 'sent'` と `scheduled_deliveries`（開場告知時は `opening_notices` も）を同時確定する。
 - 送信例外・空 ID・送信後の DB コミット失敗・プロセス停止が発生した場合、予約は解放せず `state = 'unknown'`（更新失敗時は `pending` のまま）として永続保留し、再起動や時間経過や内容変更でも自動再送しない。
 
+#### 4) `migrations/004_llm_request_reservations.sql`（OpenRouter 無料枠の事前予約台帳）
+- `llm_request_reservations`（`id PK`, `requested_at`, `jst_date`, `model`）：外部通信の **前** に `IMMEDIATE` トランザクション内で枠を予約・計上し、複数接続・再起動をまたいで分単位・JST 日単位の無料枠超過を防止する。
+
+#### 5) `migrations/005_retry_ledger.sql`（永続再試行・送信不明保留台帳）
+- `retry_ledger`（`PRIMARY KEY (job, generation, target)`, `state`, `attempts`, `token`, `due`）：未送信確定のみ再試行スケジュールへ載せ、送信結果不明（`unknown`）や人手判断待ち（`manual`）は自動再送しない。
+
+#### 6) `migrations/006_phase2_knowledge.sql`（知見本文 ＆ FTS5 索引）
+- `knowledge_documents`（`id PK`, `guild_id`, `channel_id`, `submitted_by`, `scope CHECK IN ('public','limited','unknown')`, `source_url`, `title`, `body`, `body_sha256`, `fetched_at`, `UNIQUE(guild_id, channel_id, scope, source_url)`）
+- `knowledge_fts`（FTS5 `trigram` 仮想テーブル＋`AFTER INSERT/DELETE/UPDATE` トリガー）：本文と索引を単一 SQLite トランザクション内で同時更新・一体ロールバックする。検索時は `LIMIT` 適用前に `guild_id`・`scope`・許可チャンネルで可視性を分離する（`unknown` は検索返却しない）。
+
+#### 7) `migrations/007_phase2_governance.sql`（ガバナンス永続化）
+- `governance_drafts`（非公開保守下書きの版管理）、`governance_approvals`（非公開承認記録・重複承認抑止）、`governance_posts`（投稿イベント重複抑止）、`governance_incidents`（違反ケース連番・誤判定取消フラグ・取消者/時刻）。実ファイル SQLite の再起動をまたいで承認・違反段階・誤判定取消を保持する。通常 Bot からのコード実行・Git・PR・無許可外部送信は構造的に持たない。
+
 ### 4.2 非公開／公開の物理分離と明示投影境界
 
 | テーブル | 分類 | 公開側への到達経路 | 設計根拠 |
@@ -371,7 +332,10 @@ CREATE TABLE delivery_attempts (
 | `scheduled_deliveries` | 内部（成功台帳） | なし（送信済み判定・プレビュー差分検知のみ） | 成功確定済み配信のみを記録。 |
 | `vrc_calendar_submissions` | 運営管理 | Discord 上の提出状態管理のみ | 外部サイトへの自動送信経路なし。`content_hash` 一致検証で古い準備データの誤記録を防止。 |
 | `opening_notices` | 運営管理 | Discord 開場告知の成功履歴のみ | VRChat 本体告知は人間運用（対象外）。 |
-| `llm_budget_usage` | 内部 | `rate-budget-guard.ts`（Phase 2/3） | 外部公開なし。 |
+| `llm_budget_usage` / `llm_request_reservations` | 内部 | `rate-budget-guard.ts` / `request-budget.ts` | 外部公開なし。 |
+| `retry_ledger` | 内部 | `retry-ledger.ts` | 外部公開なし。送信不明・送信済み再送抑止。 |
+| `knowledge_documents` / `knowledge_fts` | `scope` で分離 | `phase2-knowledge.ts`（`guild_id` + `scope` を `LIMIT` 前に適用） | `limited` / `unknown` は公開出力・外部検索・LLM 根拠へ到達不能。LT テーブルとは一切 JOIN しない。 |
+| `governance_*` | **非公開** | `sqlite-governance-store.ts` → Ephemeral UI のみ | 公開チャンネル・告知・外部送信へ一切露出しない。 |
 | `schema_migrations` | 内部 | `SqliteClient` 単一所有 | SHA-256 チェックサム検証。 |
 
 ---
@@ -515,100 +479,33 @@ sequenceDiagram
 | テスト種別 | 対象 | 検証ファイル | 合格基準 |
 |------------|------|--------------|----------|
 | **依存境界・LLM非依存・非循環** | 全 `src/**/*.ts` | `test/architecture/dependency-boundaries.test.ts` | 違反 0 件・循環 0 件・`main.ts` から `platform/llm` 非到達 |
+| **ソース行数予算（500 行上限）** | 全 `src/**/*.ts` | `test/architecture/phase2-source-budget.test.ts` | 全ファイル 500 行以下 |
 | **型検査・ビルド** | 全 TS ファイル | `pnpm typecheck` / `pnpm build` | 厳密設定（`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`）で exit 0 |
-| **SQLite マイグレーション・整合性** | `SqliteClient`, `migrations/001`〜`003` | `test/platform/sqlite-client.test.ts` | 初回・冪等再実行・再接続・同長改変拒否・失敗時ロールバック pass |
+| **SQLite マイグレーション・整合性** | `SqliteClient`, `migrations/001`〜`007` | `test/platform/sqlite-client.test.ts` | 初回・冪等再実行・再接続・同長改変拒否・失敗時ロールバック pass |
 | **LT 競合・排他・権限** | `LtTicketService`, `SqliteOpsRepository` | `test/core/ops/lt-ticket-concurrency.test.ts` | 実ファイル SQLite 2 接続競合・取消後枠再利用・旧版ボタン拒否・ロールバック pass |
 | **非公開非漏洩・公開投影** | `PublicationService`, `public-export.ts` | `test/ops/public-export-boundary.test.ts` | 非公開目印・取消理由・他ギルド行が全公開出力へ非混入 |
 | **週次告知・カレンダー・開場告知** | `PublicationService` | `test/ops/weekly-announcement.test.ts`, `test/ops/vrc-calendar-and-opening.test.ts` | JST 告知窓・補完 1 回・休会・不明保留・ハッシュ不一致拒否・テスト送信不汚染 pass |
-| **通貫 E2E・日本語 Ephemeral UX** | `app/`, `platform/discord/`, `core/ops` | `test/integration/ops-e2e-sqlite.test.ts`, `test/integration/ops-ux-ephemeral.test.ts` | 2コマンド構成・テスト導線本番非表示・ボタン/セレクト/モーダル経路・具体的日本語エラー・LLM停止通貫 pass |
+| **Phase 2 知見（K01〜K04）** | `phase2-knowledge.ts`, `006` | `test/integration/phase2-knowledge.test.ts` | 実 DB 再起動・日本語 FTS5 3 経路・可視性分離・遷移検証・トリガ故障ロールバック pass |
+| **Phase 2 質問（Q01〜Q04）** | `phase2-questions.ts`, `lifecycle.ts` | `test/qa/question-runtime.test.ts` | 明示呼びかけ・所有者世代切替・出典番号/反証/未確認・進捗重複抑止・無欠損分割 pass |
+| **Phase 2 ガバナンス（G01〜G02 + 永続化）** | `governance.ts`, `sqlite-governance-store.ts`, `007` | `test/governance/phase2-governance.test.ts`, `test/governance/phase2-governance-persistence.test.ts` | 権限照合・非公開承認・重複加算防止・実 DB 再起動後の承認/違反段階/取消保持 pass |
+| **Phase 2 予算・再試行（R01〜R02）・3 入口統合・UI** | `request-budget.ts`, `retry-ledger.ts`, `phase2-runtime.ts`, `doctor.ts`, `command-registry.ts` | `test/platform/phase2-*.test.ts`, `test/retry-ledger.test.ts`, `test/integration/phase2-runtime-wiring.test.ts` | 単一パーサ 3 入口統合・共有 SQLite 予算・枯渇時運営コア継続・SSRF 防御・Ephemeral UI pass |
+| **通貫 E2E・日本語 Ephemeral UX** | `app/`, `platform/discord/`, `core/ops` | `test/integration/ops-e2e-sqlite.test.ts`, `test/integration/ops-ux-ephemeral.test.ts` | 既定 2 コマンド・テスト導線本番非表示・ボタン/セレクト/モーダル経路・具体的日本語エラー・LLM 停止通貫 pass |
 | **長文分割・JST 日時・予算制御** | `shared/`, `platform/` | `test/platform/*.test.ts` | 全ケース pass |
 
 > これらはすべて `pnpm check`（`pnpm typecheck && pnpm test`）および `pnpm build` で一括検証する。
 
 ---
 
-## 8. Phase 2/3 拡張ポート契約（実装済みインターフェース・実装は後フェーズ）
+## 8. Phase 2 実装契約 ＆ Phase 3 独立分離ポート
 
-### 8.1 `src/ports/knowledge.ts`（Phase 2）
+### 8.1 Phase 2 実装済み契約
 
-```typescript
-export interface KnowledgeIngestRequest {
-  sourceUrl: string;
-  guildId: string;
-  channelId: string;
-  userId: string;
-  force?: boolean;
-}
+- **知見（`src/app/phase2-knowledge.ts`, `src/platform/network/public-knowledge-transport.ts`）**：`createKnowledge(client, transport)`。ソケット IP ピン留め・128-bit IPv6 CIDR 防御・自動リダイレクト禁止付き公開取得で検証できた本文のみ SQLite（`006_phase2_knowledge.sql`）へ保存し、`LIMIT` 適用前に `guild_id`・実効 `@everyone` 権限由来の `scope` で可視性を分離する。
+- **質問＆切替（`src/app/phase2-questions.ts`, `src/app/lifecycle.ts`）**：`createQuestions(config, guildId, botId)`。許可チャンネルおよびフォーラム配下スレッドでの明示呼びかけのみ受理し、質問者本人の `/workflow-switch` による世代切替・出典番号付け・反証/未確認分離・全チャンク `allowedMentions` 制御付き安全分割を行う。
+- **ガバナンス（`src/core/governance/governance.ts`, `src/platform/storage/repositories/sqlite-governance-store.ts`）**：`createGovernance(options)` ＋ `GovernanceStore` ポート。非公開保守下書き登録/承認（`private-draft` 限定・自己承認拒否）、段階的違反検知（`none` / `warning` / `human-review`、`action: 'human_review_only'`・自動制裁なし）、誤判定取消を SQLite（`007_phase2_governance.sql`）へ永続化し、`/ops` の Ephemeral 日本語 UI から操作する。通常 Bot にコード実行・Git・PR・無許可外部送信能力を持たせない。
+- **単一設定パーサ（`src/platform/phase2-settings.ts`）**：`parsePhase2Settings` / `loadPhase2SettingsFromEnv`。起動（`main.ts` / `phase2-runtime.ts`）・`doctor.ts`・`command-registry.ts` の 3 入口で共通利用し、未設定は Phase 1 既定互換、不正設定は入力生値をエコーせず安全に無効化する。
 
-export interface KnowledgeIngestResponse {
-  success: boolean;
-  knowledgeId?: string;
-  title?: string;
-  summary?: string;
-  error?: string;
-}
-
-export interface KnowledgeSearchRequest {
-  query: string;
-  guildId: string;
-  limit?: number;
-  minScore?: number;
-}
-
-export interface KnowledgeSearchResult {
-  knowledgeId: string;
-  title: string;
-  summary: string;
-  sourceUrl: string;
-  score: number;
-  updatedAt: string;
-}
-
-export interface KnowledgeSearchResponse {
-  results: KnowledgeSearchResult[];
-  total: number;
-}
-
-export interface KnowledgePort {
-  ingest(request: KnowledgeIngestRequest): Promise<Result<KnowledgeIngestResponse, string>>;
-  search(request: KnowledgeSearchRequest): Promise<Result<KnowledgeSearchResponse, string>>;
-  healthCheck(): Promise<{ healthy: boolean; details?: string }>;
-}
-```
-
-### 8.2 `src/ports/qa.ts`（Phase 2）
-
-```typescript
-export interface QaAskRequest {
-  question: string;
-  guildId: string;
-  channelId: string;
-  userId: string;
-  contextKnowledgeIds?: string[];
-}
-
-export interface QaSource {
-  knowledgeId: string;
-  title: string;
-  url: string;
-  excerpt: string;
-}
-
-export interface QaAskResponse {
-  answer: string;
-  sources: QaSource[];
-  confidence: number;
-  model: string;
-  tokensUsed?: number;
-}
-
-export interface QaPort {
-  ask(request: QaAskRequest): Promise<Result<QaAskResponse, string>>;
-  healthCheck(): Promise<{ healthy: boolean; details?: string; model?: string }>;
-}
-```
-
-### 8.3 `src/ports/chat-persona.ts`（Phase 3・独立分離境界）
+### 8.2 Phase 3 独立分離ポート：`src/ports/chat-persona.ts`（雑談ペルソナ・ティラピコ口調 B）
 
 ```typescript
 export interface ChatPersonaRequest {
@@ -619,13 +516,6 @@ export interface ChatPersonaRequest {
   threadId?: string;
   conversationHistory?: ChatPersonaHistoryEntry[];
   systemPromptOverride?: string;
-}
-
-export interface ChatPersonaHistoryEntry {
-  role: 'user' | 'assistant';
-  content: string;
-  timestamp: string;
-  userId?: string;
 }
 
 export interface ChatPersonaResponse {
@@ -647,64 +537,10 @@ export interface ChatPersonaHealthStatus {
   lastSuccessAt?: string;
 }
 
-export interface ChatPersonaConfig {
-  model: string; // Must be :free tagged
-  systemPrompt: string;
-  temperature: number;
-  maxTokens: number;
-  rpmLimit: number;
-  rpdLimit: number;
-}
-
 export interface ChatPersonaPort {
   chat(request: ChatPersonaRequest): Promise<Result<ChatPersonaResponse, string>>;
   getHealthStatus(): Promise<ChatPersonaHealthStatus>;
   validateConfig(config: ChatPersonaConfig): Result<void, string>;
-}
-```
-
-### 8.4 `src/ports/governance.ts`（Phase 2）
-
-```typescript
-export interface GovernanceCheckRequest {
-  content: string;
-  guildId: string;
-  channelId: string;
-  userId: string;
-  messageId?: string;
-}
-
-export interface GovernanceViolation {
-  ruleId: string;
-  severity: 'warn' | 'mute' | 'kick' | 'ban';
-  reason: string;
-  matchedContent: string;
-}
-
-export interface GovernanceCheckResponse {
-  allowed: boolean;
-  violations: GovernanceViolation[];
-  actionTaken?: 'none' | 'warned' | 'muted' | 'kicked' | 'banned';
-}
-
-export interface GovernanceConfig {
-  enabled: boolean;
-  rules: GovernanceRule[];
-}
-
-export interface GovernanceRule {
-  id: string;
-  name: string;
-  pattern: string;
-  severity: 'warn' | 'mute' | 'kick' | 'ban';
-  enabled: boolean;
-}
-
-export interface GovernancePort {
-  check(request: GovernanceCheckRequest): Promise<Result<GovernanceCheckResponse, string>>;
-  updateConfig(config: GovernanceConfig): Promise<Result<void, string>>;
-  getConfig(): Promise<GovernanceConfig>;
-  healthCheck(): Promise<{ healthy: boolean; details?: string }>;
 }
 ```
 

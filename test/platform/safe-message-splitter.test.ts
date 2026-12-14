@@ -269,12 +269,27 @@ describe('safe-message-splitter', () => {
       assert.ok(value.chunkCount >= 2);
     });
 
-    it('should handle multiple code fences', () => {
+    it('should handle multiple code fences without corrupting surrounding text', () => {
       const content = '```js\n1\n```\ntext\n```ts\n2\n```';
       const result = splitMessage(content, { ...defaultOptions, maxLength: 20 });
       const value = assertOk(result);
-      // Just verify it doesn't crash and produces valid chunks
-      assert.ok(value.chunkCount >= 1);
+      assert.ok(value.chunkCount >= 2);
+      for (const chunk of value.chunks) {
+        assert.ok(chunk.content.length <= 20);
+        const fenceCount = (chunk.content.match(/```/g) ?? []).length;
+        assert.equal(fenceCount % 2, 0);
+      }
+    });
+
+    it('should not treat inline triple backticks as an unclosed code fence', () => {
+      const content = 'テスト ```inline```\n' + 'あいうえお。'.repeat(25);
+      const result = splitMessage(content, { ...defaultOptions, maxLength: 60 });
+      const value = assertOk(result);
+      assert.ok(value.chunkCount >= 2);
+      assert.equal(value.chunks.map((c) => c.content).join(''), content);
+      for (const chunk of value.chunks.slice(1)) {
+        assert.doesNotMatch(chunk.content, /```/);
+      }
     });
 
     it('should handle nested-looking code fences', () => {

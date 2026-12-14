@@ -51,6 +51,7 @@ import {
   singleButtonRow,
   type DateMenuAction,
 } from './ops-ui.js';
+import type { Phase2GovernanceUiHandler } from './phase2-governance-ui.js';
 
 export { openCommand, opsCommand };
 
@@ -108,6 +109,7 @@ export function createHandler(
   testChannelId?: ChannelId,
   clock: Clock = SystemClock,
   logger: OpsLogger = console,
+  phase2Ui?: Phase2GovernanceUiHandler,
 ) {
   const seen = new Map<string, number>();
 
@@ -121,9 +123,15 @@ export function createHandler(
 
     const handled =
       (isCmd && ['open', 'ops'].includes(input.commandName)) ||
-      (isBtn && (input.customId.startsWith('lt:') || input.customId.startsWith('ops:'))) ||
+      (isBtn &&
+        (input.customId.startsWith('lt:') ||
+          input.customId.startsWith('ops:') ||
+          (!!phase2Ui && phase2Ui.canHandle(input.customId)))) ||
       (isSelect && input.customId.startsWith('ops:select:')) ||
-      (isModal && (input.customId.startsWith('lt:draft:') || input.customId.startsWith('ops:modal:')));
+      (isModal &&
+        (input.customId.startsWith('lt:draft:') ||
+          input.customId.startsWith('ops:modal:') ||
+          (!!phase2Ui && phase2Ui.canHandle(input.customId))));
     if (!handled) return;
 
     const user = input.user.id as UserId;
@@ -188,6 +196,7 @@ export function createHandler(
       }
 
       // ---- Modal-opening interactions MUST call showModal() before deferReply() ----
+      if (isBtn && phase2Ui && await phase2Ui.handleModalTrigger(input)) return;
       if (isBtn && await handleTicketModalTrigger(input, ticketEnv)) return;
 
       if (isSelect && input.customId === 'ops:select:meetup') {
@@ -290,7 +299,17 @@ export function createHandler(
             return;
           }
         }
-        await input.editReply({ content: buildMainMenuContent(testChannelId), components: buildMainMenuComponents(!!testChannelId), allowedMentions: quiet });
+        await input.editReply({ content: buildMainMenuContent(testChannelId), components: buildMainMenuComponents(!!testChannelId, !!phase2Ui), allowedMentions: quiet });
+        return;
+      }
+
+      if (isBtn && phase2Ui && phase2Ui.canHandle(input.customId)) {
+        await phase2Ui.handleButton(input);
+        return;
+      }
+
+      if (isModal && phase2Ui && phase2Ui.canHandle(input.customId)) {
+        await phase2Ui.handleModalSubmit(input);
         return;
       }
 
@@ -300,7 +319,7 @@ export function createHandler(
         if (!isOperator) return await reject(input.customId, 'forbidden', ERR_OPERATOR_ONLY);
         const action = input.customId.slice('ops:menu:'.length);
         if (action === 'main') {
-          await input.editReply({ content: buildMainMenuContent(testChannelId), components: buildMainMenuComponents(!!testChannelId), allowedMentions: quiet });
+          await input.editReply({ content: buildMainMenuContent(testChannelId), components: buildMainMenuComponents(!!testChannelId, !!phase2Ui), allowedMentions: quiet });
           return;
         }
         if (action === 'panel') {

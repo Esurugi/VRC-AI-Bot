@@ -3,8 +3,9 @@ import { pathToFileURL } from 'node:url';
 import { config as dotenvConfig } from 'dotenv';
 import { REST, Routes, type RESTPostAPIChatInputApplicationCommandsJSONBody } from 'discord.js';
 import { Result } from '../../shared/types.js';
+import { formatPhase2InvalidReason, loadPhase2SettingsFromEnv } from '../phase2-settings.js';
 import { isValidSnowflake } from './bot-permissions.js';
-import { buildOpsCommandManifest } from './ops-commands.js';
+import { buildOpsCommandManifest, buildPhase2CommandManifest } from './ops-commands.js';
 
 const PLACEHOLDER_RE = /^(replace-me|your[_-]|changeme|example|dummy)/i;
 
@@ -13,6 +14,7 @@ export interface CommandRegistrationTarget {
   readonly applicationId: string;
   readonly guildId: string;
   readonly opsConfigChecked: boolean;
+  readonly phase2Enabled: boolean;
 }
 
 export interface CommandRestClient {
@@ -37,8 +39,10 @@ export interface SyncGuildCommandsSummary {
   readonly registeredCount: number;
 }
 
-export function buildGuildCommandManifest(): readonly RESTPostAPIChatInputApplicationCommandsJSONBody[] {
-  return buildOpsCommandManifest();
+export function buildGuildCommandManifest(
+  options: { readonly phase2Enabled?: boolean } = {},
+): readonly RESTPostAPIChatInputApplicationCommandsJSONBody[] {
+  return options.phase2Enabled ? buildPhase2CommandManifest() : buildOpsCommandManifest();
 }
 
 function redactToken(text: string, token: string): string {
@@ -80,7 +84,18 @@ export function resolveCommandRegistrationTarget(
     return Result.err(`Failed to verify BOT_OPS_CONFIG_PATH (${opsConfigPath}): ${redactToken(msg, token)}`);
   }
 
-  return Result.ok({ token, applicationId, guildId, opsConfigChecked: true });
+  const phase2Check = loadPhase2SettingsFromEnv(env, guildId, (p) => JSON.parse(readText(p)));
+  if (phase2Check.status === 'invalid') {
+    return Result.err(`Safety block: ${formatPhase2InvalidReason(phase2Check.fields)}`);
+  }
+
+  return Result.ok({
+    token,
+    applicationId,
+    guildId,
+    opsConfigChecked: true,
+    phase2Enabled: phase2Check.status === 'ready',
+  });
 }
 
 export async function syncGuildCommands(
@@ -89,7 +104,8 @@ export async function syncGuildCommands(
   const targetResult = resolveCommandRegistrationTarget(options.env, options.readText);
   if (!targetResult.ok) return targetResult;
   const target = targetResult.value;
-  const manifest = options.mode === 'register' ? buildGuildCommandManifest() : [];
+  const manifest =
+    options.mode === 'register' ? buildGuildCommandManifest({ phase2Enabled: target.phase2Enabled }) : [];
   const commandNames = manifest.map((cmd) => cmd.name);
   // Strictly guild-scoped endpoint. Global command registration is intentionally prohibited.
   const route = Routes.applicationGuildCommands(target.applicationId, target.guildId);

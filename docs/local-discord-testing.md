@@ -1,12 +1,13 @@
-# 実 Discord 隔離ギルド テスト手順書・チェックリスト（Phase 1）
+# 実 Discord 隔離ギルド テスト手順書・チェックリスト（Phase 1 + Phase 2）
 
-この手順書は、**本番サーバーや本番 DB を一切汚染せず**、手元の隔離テスト用 Discord サーバーで VRC-AI-Bot v2 Phase 1（運営コア）の全機能を手早く（目安 5〜10 分）実機検証するためのガイドです。
+この手順書は、**本番サーバーや本番 DB を一切汚染せず**、手元の隔離テスト用 Discord サーバーで VRC-AI-Bot v2 の Phase 1（運営コア既定）および Phase 2（知見・質問・ガバナンス明示有効化）を実機検証するためのガイドです。
 
 > **安全ガード（前提）**
-> - Phase 1 運営コアは **OpenRouter 等の LLM API キー不要**（完全 LLM 非依存）で稼働します。
-> - スラッシュコマンド登録（`pnpm discord:register-commands`）は **ギルド限定（`DISCORD_GUILD_ID` 必須）** であり、グローバル登録はコード上で禁止されています。また `BOT_OPS_CONFIG_PATH` の `guildId` と不一致の場合は登録を拒否します。
+> - **Phase 1 既定互換**：`BOT_PHASE2_CONFIG_PATH` が未設定（または `mode: "off"`）の既定状態では `GatewayIntentBits.Guilds` のみ・登録コマンドは `/open` と `/ops` の 2 コマンドのみで、OpenRouter 等の LLM API キー不要（完全 LLM 非依存）で稼働します。
+> - **Phase 2 明示有効化**：`BOT_PHASE2_CONFIG_PATH` に隔離ギルド向け設定 JSON（`config/phase2-config.example.json` 参照）を指定した場合のみ、単一パーサ経由で起動（`pnpm dev:phase2`）・`discord:doctor`・`discord:register-commands` の 3 入口へ連動し、`GuildMessages` / `MessageContent` Intent および `/workflow-switch` が有効になります。設定検証に失敗した場合は Phase 2 を安全に無効化・登録拒否します。
+> - スラッシュコマンド登録（`pnpm discord:register-commands`）は **ギルド限定（`DISCORD_GUILD_ID` 必須）** であり、グローバル登録はコード上で禁止されています。また `BOT_OPS_CONFIG_PATH` および `BOT_PHASE2_CONFIG_PATH` の `guildId` と不一致の場合は登録を拒否します。
 > - テスト送信機能は **`BOT_TEST_CHANNEL_ID` が設定された検証環境でのみ `/ops` の Ephemeral 運営メニューに表示** されます（本番未設定時は完全非表示）。
-> - テスト用環境ファイル（`.env.test`）、テスト用設定（`config/ops-config.test.json`）、テスト用 SQLite DB（`./.tmp/test-guild.sqlite`）はすべて `.gitignore` 対象です。秘密値や実ギルド ID をコミットしないでください。
+> - テスト用環境ファイル（`.env.test`）、テスト用設定（`config/ops-config.test.json`, `config/phase2-config.test.json`）、テスト用 SQLite DB（`./.tmp/test-guild.sqlite`）はすべて `.gitignore` 対象です。秘密値や実ギルド ID をコミットしないでください。
 
 ---
 
@@ -17,7 +18,9 @@
    - **本番サーバーに参加している Bot のトークンは流用しないでください。**
 2. **General Information** から **Application ID**（`DISCORD_APPLICATION_ID`）を控える。
 3. **Bot** タブで Bot Token（`DISCORD_BOT_TOKEN`）を取得する。
-4. **Privileged Gateway Intents**：Phase 1 は `Guilds` Intent のみ使用します。**Presence / Server Members / Message Content Intent はすべて OFF のままで動作します。**
+4. **Privileged Gateway Intents**：
+   - **Phase 1 のみ検証する場合**：`Guilds` Intent のみ使用します。Presence / Server Members / Message Content Intent はすべて OFF のままで動作します。
+   - **Phase 2 も検証する場合**：Discord Developer Portal の **Bot → Privileged Gateway Intents** で **Message Content Intent** を ON にします（`Guilds`, `GuildMessages`, `MessageContent` を使用）。
 
 ### 1.2 隔離テスト用 Discord サーバーの構成
 テスト専用の新しい Discord サーバーを作成し、Discord 設定の「詳細設定 → 開発者モード」を ON にして、以下の ID を右クリックでコピーします。
@@ -101,9 +104,12 @@ pnpm discord:register-commands -- --dry-run --env .env.test
 pnpm discord:register-commands -- --env .env.test
 ```
 
-登録されるコマンド（短い英語名・完全日本語説明の **2 コマンドのみ**）：
-- **`/open`**：【運営】AI集会の開場告知をDiscordへ即時投稿する（1 コマンド即時送信）
-- **`/ops`**：【運営】運営メニューを表示する（自分にだけ見えます）
+登録されるコマンド（短い英語名・完全日本語説明）：
+- **Phase 1 既定（`BOT_PHASE2_CONFIG_PATH` 未設定時：2 コマンドのみ）**
+  - **`/open`**：【運営】AI集会の開場告知をDiscordへ即時投稿する（1 コマンド即時送信）
+  - **`/ops`**：【運営】運営メニューを表示する（自分にだけ見えます）
+- **Phase 2 明示有効時（`BOT_PHASE2_CONFIG_PATH` 有効時：上記＋1 コマンド）**
+  - **`/workflow-switch`**：質問の回答方式（解説／調査）を切り替える（オプション：`message`＝元質問メッセージ ID、`mode`＝解説／調査）
 
 ---
 
@@ -111,16 +117,24 @@ pnpm discord:register-commands -- --env .env.test
 
 ### 起動（開発モード）
 ```bash
+# Phase 1 運営コア単体起動（既定・LLM 非依存）
 pnpm dev -- --env .env.test
+
+# Phase 2 統合起動（BOT_PHASE2_CONFIG_PATH 設定時に知見・質問・ガバナンスを有効化）
+pnpm dev:phase2 -- --env .env.test
 ```
 
-起動に成功すると次のようなログが出ます（トークンは出力されず、`ready` 非推奨警告も出ません）：
+起動に成功すると次のようなログが出ます（トークンや API キーは出力されず、`ready` 非推奨警告も出ません）：
 ```text
+# pnpm dev（Phase 1 運営コア単体）
 [Ops] Ready: guild=<テストギルドID> app=<AppID> db=./.tmp/test-guild.sqlite testChannel=<テストCH ID> (press Ctrl+C to stop)
+
+# pnpm dev:phase2（Phase 2 有効時。未設定時は [Phase1-compat]）
+[Phase2] Ready: guild=<テストギルドID> app=<AppID> db=./.tmp/test-guild.sqlite testChannel=<テストCH ID> (press Ctrl+C to stop)
 ```
 
 ### 安全な停止（Graceful Shutdown）
-ターミナルで **`Ctrl + C`** を押します。定期タイマー停止・処理中インタラクション完了待ち・Discord 切断・SQLite クローズを経て `[Ops] Shutdown complete.` で終了します。
+ターミナルで **`Ctrl + C`** を押します。定期タイマー停止・処理中インタラクション完了待ち・Discord 切断・SQLite クローズを経て `[Ops] Shutdown complete.`（Phase 2 起動時は `[Phase2] Shutdown complete.`）で終了します。
 
 ---
 
@@ -166,6 +180,25 @@ pnpm dev -- --env .env.test
   - 申請ドラフトの非公開目印（例：`PRIVATE_SECRET_NOTE_999`）
   - 取消理由（例：`PRIVATE_CANCEL_REASON`）
   - 内部 ID（`ticketId` / `registrationId` / `applicantUserId`）
+
+---
+
+## 4.5 実機テスト チェックリスト（Phase 2 明示有効化時）
+
+`config/phase2-config.example.json` を `config/phase2-config.test.json` へコピーし、隔離テストギルドの `guildId`・`questionChannelIds`・`maintenance.roleIds` を記入して `.env.test` に `BOT_PHASE2_CONFIG_PATH=./config/phase2-config.test.json` を設定します（トークンは JSON に書かない）。
+
+1. **事前点検・コマンド登録同期**：
+   - [ ] `pnpm discord:doctor -- --env .env.test --check-discord` で `phase2.config: [OK]`・`Gateway Intents required: Guilds, GuildMessages, MessageContent`・`Guild commands manifest: /open, /ops, /workflow-switch` が表示される。
+   - [ ] `pnpm discord:register-commands -- --env .env.test` で隔離ギルドへ `/open`, `/ops`, `/workflow-switch` が登録される。
+2. **統合起動と明示呼びかけ・質問切替**：
+   - [ ] `pnpm dev:phase2 -- --env .env.test` で単一 Gateway 接続のまま起動する（`OPENROUTER_API_KEY` 未設定でも `/ops` と `/open` は 100% 動作）。
+   - [ ] `questionChannelIds` 内のチャンネルで疑問符のみ・他者宛投稿には無応答であり、Bot 宛メンション／返信のみ応答する。
+   - [ ] 質問者本人が同チャンネルで `/workflow-switch` を実行すると回答方式が切り替わり、他者・別チャンネルからの切替は Ephemeral で拒否される。
+   - [ ] 全応答チャンクで意図しないメンション通知（`@everyone` 等）が発生しない。
+3. **知見保存＆ガバナンス Ephemeral UI・再起動耐性**：
+   - [ ] 公開 HTTPS URL を添えた自然文保存依頼が成功し、Bot 再起動後も同ギルドの質問・検索から出典付きで引用できる（限定チャンネルの知見は公開先へ漏れない）。
+   - [ ] 通常チャンネルで `/ops` を実行すると、既存運営ボタンに加えて **`保守下書きを確認`** / **`審査記録・誤判定取消`** が Ephemeral 表示される（`BOT_TEST_CHANNEL_ID` 未設定時はテスト送信ボタン非表示）。
+   - [ ] 保守・審査ロール保持者が「保守下書きを確認」→「新規保守下書きを登録」で下書きを作成し、別メンバーが非公開承認・または違反投稿検知後の誤判定取消を実行した後、Bot を `Ctrl + C` で停止して再起動しても SQLite（`007_phase2_governance.sql`）から状態が復元される。
 
 ---
 

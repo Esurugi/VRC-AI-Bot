@@ -1,0 +1,33 @@
+{
+  "mode": "phase2",
+  "guildId": "222222222222222222",
+  "questionChannelIds": [
+    "222222222222222230"
+  ],
+  "classification": {
+    "ambiguity": "explain_then_switch"
+  },
+  "research": {
+    "maxPrimarySources": 3,
+    "maxRequestsPerQuestion": 5,
+    "progressIntervalMs": 30000
+  },
+  "maintenance": {
+    "roleIds": [
+      "333333333333333333"
+    ],
+    "draftTtlMs": 86400000
+  },
+  "moderation": {
+    "reviewThreshold": 2,
+    "action": "human_review_only"
+  },
+  "retry": {
+    "delaysMs": [
+      300000,
+      1800000,
+      7200000
+    ],
+    "timeoutMs": 30000
+  }
+}

@@ -33,6 +33,14 @@ export function redactSecret(text: string, secret: string | undefined): string {
   return text.split(trimmed).join('[REDACTED]');
 }
 
+export function redactSecrets(text: string, secrets: readonly (string | undefined)[]): string {
+  let result = text;
+  for (const secret of secrets) {
+    result = redactSecret(result, secret);
+  }
+  return result;
+}
+
 export function loadEnvFile(options: LoadEnvOptions = {}): Result<string | null, string> {
   const targetEnv = options.env ?? process.env;
   const explicit = options.envPath?.trim() || targetEnv.DOTENV_CONFIG_PATH?.trim();

@@ -11,6 +11,7 @@ import type { OpsScheduleConfig } from '../../core/ops/domain/types.js';
 import { addDays, formatIsoDateJst, resolveNextMondayIsoDate } from '../../shared/time-jst.js';
 import type { ChannelId, IsoDate } from '../../shared/types.js';
 import { formatTicketStatusJa } from './ops-messages.js';
+import { buildPhase2OpsRow } from './phase2-governance-ui.js';
 
 export type DateMenuAction = 'preview' | 'meetup' | 'calendar' | 'export' | 'test_weekly' | 'test_opening';
 
@@ -64,7 +65,10 @@ export function buildMainMenuContent(testChannelId?: ChannelId): string {
   return lines.join('\n');
 }
 
-export function buildMainMenuComponents(testChannelEnabled: boolean): ActionRowBuilder<ButtonBuilder>[] {
+export function buildMainMenuComponents(
+  testChannelEnabled: boolean,
+  phase2Enabled = false,
+): ActionRowBuilder<ButtonBuilder>[] {
   const opsRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId('ops:menu:panel').setLabel('LT受付パネルを設置').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('ops:menu:preview').setLabel('週次告知をプレビュー').setStyle(ButtonStyle.Secondary),
@@ -72,12 +76,15 @@ export function buildMainMenuComponents(testChannelEnabled: boolean): ActionRowB
     new ButtonBuilder().setCustomId('ops:menu:calendar').setLabel('VRCカレンダー準備').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('ops:menu:export').setLabel('公開データを出力').setStyle(ButtonStyle.Secondary),
   );
-  if (!testChannelEnabled) return [opsRow];
+  const rows: ActionRowBuilder<ButtonBuilder>[] = [opsRow];
+  if (phase2Enabled) rows.push(buildPhase2OpsRow());
+  if (!testChannelEnabled) return rows;
   const testRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
     new ButtonBuilder().setCustomId('ops:menu:test_weekly').setLabel('【テスト】週次告知をテスト送信').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('ops:menu:test_opening').setLabel('【テスト】開場告知をテスト送信').setStyle(ButtonStyle.Secondary),
   );
-  return [opsRow, testRow];
+  rows.push(testRow);
+  return rows;
 }
 
 export function buildTicketMenuContent(summary: LtTicketSummary): string {

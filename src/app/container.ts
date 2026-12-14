@@ -19,7 +19,7 @@ export function createContainer(config: AppConfig,
     const matchesApplicant = (channel: ChannelId, user: string) =>
       !!db.prepare('SELECT 1 FROM lt_tickets WHERE guild_id=? AND ticket_channel_id=? AND applicant_user_id=?')
         .get(config.schedule.guildId, channel, user);
-    return { tickets, publication, matchesApplicant, close: () => db.close() };
+    return { db, tickets, publication, matchesApplicant, close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;

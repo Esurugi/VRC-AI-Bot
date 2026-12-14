@@ -10,6 +10,7 @@ export interface BotPermissionEntry {
 }
 
 export const REQUIRED_GATEWAY_INTENTS = ['Guilds'] as const;
+export const PHASE2_GATEWAY_INTENTS = ['Guilds', 'GuildMessages', 'MessageContent'] as const;
 
 export const REQUIRED_BOT_PERMISSION_ENTRIES: readonly BotPermissionEntry[] = [
   { name: 'ViewChannel', bit: PermissionFlagsBits.ViewChannel, reason: 'チャンネル閲覧' },
