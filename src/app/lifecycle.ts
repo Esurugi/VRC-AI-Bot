@@ -2,6 +2,53 @@ import { Events, type Interaction } from 'discord.js';
 import type { DiscordGatewayImpl } from '../platform/discord/discord-gateway.js';
 import type { Result } from '../shared/types.js';
 
+export interface QuestionRequest {
+  messageId: string;
+  replyToId: string;
+  attachmentIds: string[];
+  question: string;
+  generation: number;
+  progress: (fact: string) => Promise<void>;
+}
+
+export interface QuestionAnswer {
+  body: string;
+  claims?: { text: string; source?: string; contrary?: boolean }[];
+}
+
+export type QuestionProcessor = (request: QuestionRequest) => Promise<QuestionAnswer>;
+
+export interface QuestionPacket {
+  channelId: string;
+  messageId: string;
+  content: string;
+  kind: 'progress' | 'answer' | 'stopped' | 'complete';
+  allowedMentions: {
+    parse: string[];
+    repliedUser: boolean;
+    users?: string[];
+    roles?: string[];
+  };
+}
+
+export interface QuestionSource {
+  id: string;
+  url: string;
+  kind: 'original' | 'practice';
+  body?: string;
+  snippet?: string;
+}
+
+export interface QuestionRuntimeConfig {
+  channelIds: string[];
+  now: () => number;
+  classify: (text: string) => Promise<'explain' | 'research'>;
+  explain: QuestionProcessor;
+  research: QuestionProcessor;
+  sources: () => Promise<QuestionSource[]>;
+  send: (packet: QuestionPacket) => Promise<void>;
+}
+
 export interface Runtime {
   gateway: Pick<DiscordGatewayImpl, 'login' | 'isReady' | 'getClient' | 'stop'>;
   applicationId: string;
@@ -9,6 +56,8 @@ export interface Runtime {
   handle: (interaction: Interaction) => Promise<void>;
   tick: () => Promise<Result<string, string>>;
   close: () => void;
+  /** Optional Phase 2 Q&A runtime seam (unimplemented in minimal stub). */
+  questions?: QuestionRuntimeConfig;
 }
 
 export async function start(runtime: Runtime) {
