@@ -31,6 +31,10 @@ test('ops runs without platform or LLM imports; entry graph is acyclic', () => {
           if (from.startsWith('core/ops/domain/')) assert.match(to, /^(shared|core\/ops\/domain)\//, info);
           if (from.startsWith('core/ops/ports/')) assert.match(to, /^(shared|core\/ops\/(domain|ports))\//, info);
         }
+        if (/^core\/(knowledge|qa|governance)\//.test(from)) {
+          assert.ok(local && /^(shared|ports|core\/(knowledge|qa|governance))\//.test(to), info);
+          assert.equal(to.startsWith('core/') && to.split('/')[1] !== from.split('/')[1], false, info);
+        }
         if (from.startsWith('platform/')) assert.doesNotMatch(to, /^(main\.ts|app\/)/, info);
         if (local) imports.push(to);
       }

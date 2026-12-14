@@ -316,10 +316,12 @@ describe('Free model validation (from ports)', () => {
     assert.ok(result.ok);
   });
 
-  it('should accept openrouter/free models', async () => {
+  it('should accept openrouter/free router alias and reject similar prefixes', async () => {
     const { validateFreeModel } = await import('../../src/platform/llm/ports.js');
-    const result = validateFreeModel('openrouter/free-model');
-    assert.ok(result.ok);
+    const accepted = validateFreeModel('openrouter/free');
+    assert.ok(accepted.ok);
+    const rejected = validateFreeModel('openrouter/free-model');
+    assert.ok(!rejected.ok);
   });
 
   it('rejects paid model override in OpenRouterClient.complete without calling fetch', async () => {

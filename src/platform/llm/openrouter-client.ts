@@ -3,6 +3,7 @@
 // Dependencies: fetch, shared, ports
 
 import { Result } from '../../shared/types.js';
+import { createLocalRequestBudget, type RequestBudget } from './request-budget.js';
 import {
   LlmClient,
   LlmRequest,
@@ -37,12 +38,15 @@ export class OpenRouterClient implements LlmClient {
   private lastError: string | undefined = undefined;
   private lastSuccessAt: string | undefined = undefined;
 
-  constructor(config: OpenRouterClientConfig) {
+  private readonly budget: RequestBudget;
+
+  constructor(config: OpenRouterClientConfig, budget?: RequestBudget) {
     const validation = validateFreeModel(config.model);
     if (!validation.ok) {
       throw new Error(validation.error);
     }
     this.config = config;
+    this.budget = budget ?? createLocalRequestBudget(config);
   }
 
   async complete(request: LlmRequest): Promise<Result<LlmResponse, string>> {
@@ -59,6 +63,12 @@ export class OpenRouterClient implements LlmClient {
     }
 
     try {
+      const denied = this.budget.reserve(model);
+      if (denied) {
+        this.available = false;
+        this.lastError = denied;
+        return Result.err(denied);
+      }
       const fetchFn = this.config.fetchImpl ?? fetch;
       const response = await fetchFn('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
