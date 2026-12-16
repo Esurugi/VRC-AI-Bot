@@ -24,6 +24,8 @@ export interface DiscordGatewayConfig {
   applicationId: string;
   guildId: GuildId;
   clock?: Clock;
+  /** Phase 2 explicit opt-in: adds GuildMessages and MessageContent intents. */
+  phase2Enabled?: boolean;
 }
 
 export interface SendMessageOptions extends SplitOptions {
@@ -53,6 +55,12 @@ export interface DiscordGateway {
     content: string,
     embed: EmbedBuilder,
     options?: SplitOptions
+  ): Promise<Result<string, string>>;
+  sendSafeChannelMessage(
+    channelId: ChannelId,
+    content: string,
+    allowedMentions?: AllowedMentions,
+    replyToMessageId?: string
   ): Promise<Result<string, string>>;
   getClient(): Client<boolean>;
   isReady(): boolean;
@@ -84,11 +92,11 @@ export class DiscordGatewayImpl implements DiscordGateway {
     this.token = config.token;
     this.clock = config.clock ?? { now: () => new Date() };
 
-    this.client = new Client({
-      intents: [
-        GatewayIntentBits.Guilds,
-      ],
-    });
+    const intents = config.phase2Enabled
+      ? [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
+      : [GatewayIntentBits.Guilds];
+
+    this.client = new Client({ intents });
 
     this.client.once(Events.ClientReady, () => {
       this.ready = true;
@@ -96,9 +104,12 @@ export class DiscordGatewayImpl implements DiscordGateway {
 
     this.client.on('error', (error) => {
       const msg = error instanceof Error ? error.message : String(error);
-      const safe = this.token ? msg.split(this.token).join('[REDACTED]') : msg;
-      console.error(`[DiscordGateway] Client error: ${safe}`);
+      console.error(`[DiscordGateway] Client error: ${this.redact(msg)}`);
     });
+  }
+
+  private redact(text: string): string {
+    return this.token ? text.split(this.token).join('[REDACTED]') : text;
   }
 
   async login(): Promise<Result<void, string>> {
@@ -106,7 +117,9 @@ export class DiscordGatewayImpl implements DiscordGateway {
       await this.client.login(this.token);
       return Result.ok(undefined);
     } catch (error) {
-      return Result.err(`Login failed: ${error instanceof Error ? error.message : String(error)}`);
+      const msg = error instanceof Error ? error.message : String(error);
+      const safe = this.token ? msg.split(this.token).join('[REDACTED]') : msg;
+      return Result.err(`Login failed: ${safe}`);
     }
   }
 
@@ -163,7 +176,7 @@ export class DiscordGatewayImpl implements DiscordGateway {
         const message = await channel.send(messageOptions);
         messageIds.push(message.id);
       } catch (error) {
-        return Result.err(`Failed to send chunk ${i + 1}: ${error instanceof Error ? error.message : String(error)}`);
+        return Result.err(`Failed to send chunk ${i + 1}: ${this.redact(error instanceof Error ? error.message : String(error))}`);
       }
     }
 
@@ -195,7 +208,7 @@ export class DiscordGatewayImpl implements DiscordGateway {
       const message = await channel.send(messageOptions);
       return Result.ok(message.id);
     } catch (error) {
-      return Result.err(`Failed to send embed: ${error instanceof Error ? error.message : String(error)}`);
+      return Result.err(`Failed to send embed: ${this.redact(error instanceof Error ? error.message : String(error))}`);
     }
   }
 
@@ -243,7 +256,7 @@ export class DiscordGatewayImpl implements DiscordGateway {
 
       return Result.ok(channel.id as ChannelId);
     } catch (error) {
-      return Result.err(`Failed to create ticket channel: ${error instanceof Error ? error.message : String(error)}`);
+      return Result.err(`Failed to create ticket channel: ${this.redact(error instanceof Error ? error.message : String(error))}`);
     }
   }
 
@@ -273,7 +286,7 @@ export class DiscordGatewayImpl implements DiscordGateway {
 
       return Result.ok(undefined);
     } catch (error) {
-      return Result.err(`Failed to lock/archive channel: ${error instanceof Error ? error.message : String(error)}`);
+      return Result.err(`Failed to lock/archive channel: ${this.redact(error instanceof Error ? error.message : String(error))}`);
     }
   }
 
@@ -295,6 +308,31 @@ export class DiscordGatewayImpl implements DiscordGateway {
   ): Promise<Result<string, string>> {
     // Opening notices use embed + optional content
     return this.sendEmbedMessage(channelId, embed, content, options);
+  }
+
+  async sendSafeChannelMessage(
+    channelId: ChannelId,
+    content: string,
+    allowedMentions: AllowedMentions = { parse: [], repliedUser: false, roles: [], users: [] },
+    replyToMessageId?: string
+  ): Promise<Result<string, string>> {
+    const channel = await this.getTextChannel(channelId);
+    if (!channel) {
+      return Result.err(`Channel not found or not a text channel: ${channelId}`);
+    }
+    try {
+      const payload: MessageCreateOptions = {
+        content,
+        allowedMentions: mapAllowedMentions(allowedMentions),
+        ...(replyToMessageId
+          ? { reply: { messageReference: replyToMessageId, failIfNotExists: false } }
+          : {}),
+      };
+      const message = await channel.send(payload);
+      return Result.ok(message.id);
+    } catch (error) {
+      return Result.err(`Failed to send message: ${this.redact(error instanceof Error ? error.message : String(error))}`);
+    }
   }
 
   private async getTextChannel(channelId: ChannelId): Promise<TextChannel | NewsChannel | ThreadChannel | null> {

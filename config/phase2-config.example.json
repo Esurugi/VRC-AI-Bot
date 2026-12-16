@@ -1,0 +1,35 @@
+{
+  "mode": "phase2",
+  "guildId": "222222222222222222",
+  "chatSearch": {
+    "channelIds": [
+      "222222222222222230"
+    ],
+    "shadowOnly": true,
+    "decisionProvider": "jev",
+    "cooldownMs": 60000,
+    "deadlineMs": 8000,
+    "ftsMaxAgeMs": 604800000,
+    "nonMentionDailyCap": 30,
+    "jevMonthlyBudgetUsd": 1.0,
+    "rustxngEndpoint": "http://127.0.0.1:8888"
+  },
+  "maintenance": {
+    "roleIds": [
+      "333333333333333333"
+    ],
+    "draftTtlMs": 86400000
+  },
+  "moderation": {
+    "reviewThreshold": 2,
+    "action": "human_review_only"
+  },
+  "retry": {
+    "delaysMs": [
+      300000,
+      1800000,
+      7200000
+    ],
+    "timeoutMs": 30000
+  }
+}

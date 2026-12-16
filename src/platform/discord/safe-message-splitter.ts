@@ -32,25 +32,31 @@ export interface SplitResult {
 const FENCE = "```";
 const CLOSE = '\n' + FENCE;
 
-interface CutBoundary { end: number; reopen: string }
+interface CutBoundary { end: number; reopen: string; openedFence: boolean }
 
 function boundaries(text: string): CutBoundary[] {
   const points: CutBoundary[] = [];
-  const atomic = /^\x60{3}[^\r\n]*(?:\r?\n|$)|https?:\/\/\S+|<(?:@!?|@&|#)\d+>/gim;
+  const atomic =
+    /(?:^|(?<=\n))\x60{3}[A-Za-z0-9_+-]*(?:\r?\n|$)|\x60{3}[A-Za-z0-9_+-]+\r?\n|https?:\/\/\S+|<(?:@!?|@&|#)\d+>/gi;
   let reopen = '';
   let match = atomic.exec(text);
   for (const { index, segment } of new Intl.Segmenter('ja', { granularity: 'grapheme' }).segment(text)) {
     const end = index + segment.length;
+    let openedFence = false;
     if (match && end > match.index) {
       if (end < match.index + match[0].length) continue;
       const token = match[0];
       if (token.startsWith(FENCE)) {
-        if (!reopen && token.endsWith('\n')) reopen = token;
-        else if (reopen && token.trimEnd() === FENCE) reopen = '';
+        if (!reopen && token.endsWith('\n')) {
+          reopen = token;
+          openedFence = true;
+        } else if (reopen && token.trimEnd() === FENCE) {
+          reopen = '';
+        }
       }
       match = atomic.exec(text);
     }
-    points.push({ end, reopen });
+    points.push({ end, reopen, openedFence });
   }
   return points;
 }
@@ -90,7 +96,7 @@ export function splitMessage(
       if (size > maxLength) break;
       if (size + (point.reopen && point.end < content.length ? CLOSE.length : 0) > maxLength) continue;
       fallback = j;
-      if (!/[。、！？]/u.test(content[point.end] ?? '')) best = j;
+      if (!point.openedFence && !/[。、！？]/u.test(content[point.end] ?? '')) best = j;
     }
     const cut = best >= 0 ? best : fallback;
     const point = points[cut];

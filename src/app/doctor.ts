@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { ChannelType, REST, Routes } from 'discord.js';
 import { readPublicationTemplate } from '../core/ops/domain/announcement.js';
 import {
+  PHASE2_GATEWAY_INTENTS,
   REQUIRED_BOT_PERMISSION_ENTRIES,
   REQUIRED_BOT_PERMISSIONS_BITFIELD,
   REQUIRED_GATEWAY_INTENTS,
@@ -11,8 +12,16 @@ import {
   isValidSnowflake,
 } from '../platform/discord/bot-permissions.js';
 import { buildGuildCommandManifest } from '../platform/discord/command-registry.js';
+import { detectTypesafeEnvConfig } from '../platform/decision/jev-decision-adapter.js';
+import { validateFreeModel } from '../platform/llm/ports.js';
+import { validateRustXngEndpoint } from '../shared/url-validation.js';
 import { loadConfig, type AppConfig } from './config.js';
-import { isPlaceholderSecret, loadEnvFile, parseEnvArg, redactSecret } from './env.js';
+import { collectSecretEnvValues, isPlaceholderSecret, loadEnvFile, parseEnvArg, redactSecrets } from './env.js';
+import {
+  formatPhase2InvalidReason,
+  loadPhase2SettingsFromEnv,
+  type EnabledPhase2Settings,
+} from './phase2-settings.js';
 
 export type CheckStatus = 'ok' | 'warn' | 'error';
 
@@ -46,6 +55,7 @@ export interface DoctorReport {
   readonly requiredPermissionsBitfield: string;
   readonly requiredIntents: readonly string[];
   readonly commandNames: readonly string[];
+  readonly phase2Enabled: boolean;
 }
 
 function createRestProbe(token: string): DiscordProbeClient {
@@ -69,6 +79,15 @@ function looksLikeProductionDbPath(dbPath: string): boolean {
 
 function isTextPostable(type: number): boolean {
   return type === ChannelType.GuildText || type === ChannelType.GuildAnnouncement;
+}
+
+function isQuestionChannelType(type: number): boolean {
+  return (
+    isTextPostable(type) ||
+    type === ChannelType.GuildForum ||
+    type === ChannelType.PublicThread ||
+    type === ChannelType.AnnouncementThread
+  );
 }
 
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorReport> {
@@ -141,7 +160,90 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   });
 
   const readJson = options.readJson ?? ((p: string): unknown => JSON.parse(readFileSync(p, 'utf8')));
+  const openRouterKey = env.OPENROUTER_API_KEY?.trim() ?? '';
+  const openRouterModel = env.OPENROUTER_FREE_MODEL?.trim() ?? '';
+  const typesafeEnv = detectTypesafeEnvConfig(env);
+  const secrets = [token, openRouterKey, typesafeEnv.apiKey, ...collectSecretEnvValues(env)];
   let loadedConfig: AppConfig | undefined;
+  let phase2Settings: EnabledPhase2Settings | undefined;
+  const phase2Check = loadPhase2SettingsFromEnv(env, isValidSnowflake(guildId) ? guildId : '', readJson);
+  if (phase2Check.status === 'off') {
+    checks.push({
+      id: 'phase2.config',
+      status: 'ok',
+      detail: 'Phase 2 is disabled (Phase 1 default mode: Guilds intent only, /open and /ops)',
+    });
+  } else if (phase2Check.status === 'ready') {
+    phase2Settings = phase2Check.settings;
+    checks.push({
+      id: 'phase2.config',
+      status: 'ok',
+      detail:
+        `Phase 2 v2 enabled (guild=${phase2Settings.guildId}, chatSearchChannels=${phase2Settings.chatSearch.channelIds.length}, ` +
+        `decision=${phase2Settings.chatSearch.decisionProvider}, shadowOnly=${phase2Settings.chatSearch.shadowOnly}, ` +
+        `maintenanceRoles=${phase2Settings.maintenance.roleIds.length}, reviewThreshold=${phase2Settings.moderation.reviewThreshold})`,
+    });
+    if (phase2Settings.chatSearch.decisionProvider === 'jev') {
+      checks.push(
+        typesafeEnv.apiKey
+          ? {
+              id: 'phase2.decision.jev',
+              status: 'ok',
+              detail: `Jev key detected via ${typesafeEnv.apiKeyVarName} (value hidden, model=${typesafeEnv.model})`,
+            }
+          : {
+              id: 'phase2.decision.jev',
+              status: 'warn',
+              detail: 'decisionProvider=jev but no TYPESAFE_* / JEV_API_KEY env var is set (non-mention search will stay silent)',
+            },
+      );
+    }
+    const rxEndpoint = env.RUSTXNG_ENDPOINT?.trim() || env.SEARXNG_ENDPOINT?.trim() || phase2Settings.chatSearch.rustxngEndpoint?.trim();
+    if (rxEndpoint) {
+      const rxOk = validateRustXngEndpoint(rxEndpoint);
+      checks.push(
+        rxOk.ok
+          ? { id: 'phase2.search.rustxng', status: 'ok', detail: `RustXNG endpoint configured (${rxOk.value})` }
+          : { id: 'phase2.search.rustxng', status: 'error', detail: rxOk.error },
+      );
+    }
+  } else {
+    checks.push({
+      id: 'phase2.config',
+      status: 'error',
+      detail: formatPhase2InvalidReason(phase2Check.fields),
+    });
+  }
+
+  if (openRouterKey) {
+    if (isPlaceholderSecret(openRouterKey)) {
+      checks.push({
+        id: 'llm.apiKey',
+        status: 'error',
+        detail: 'OPENROUTER_API_KEY is still a placeholder value',
+      });
+    } else {
+      checks.push({
+        id: 'llm.apiKey',
+        status: 'ok',
+        detail: 'OPENROUTER_API_KEY is set (value hidden)',
+      });
+    }
+    if (!openRouterModel) {
+      checks.push({
+        id: 'llm.model',
+        status: 'error',
+        detail: 'OPENROUTER_FREE_MODEL is required when OPENROUTER_API_KEY is set (must be :free or openrouter/free)',
+      });
+    } else {
+      const modelOk = validateFreeModel(openRouterModel);
+      checks.push(
+        modelOk.ok
+          ? { id: 'llm.model', status: 'ok', detail: `OPENROUTER_FREE_MODEL=${openRouterModel} (free model verified)` }
+          : { id: 'llm.model', status: 'error', detail: modelOk.error },
+      );
+    }
+  }
   if (!opsConfigPath) {
     checks.push({ id: 'ops.config', status: 'error', detail: 'BOT_OPS_CONFIG_PATH is missing' });
   } else {
@@ -154,7 +256,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      checks.push({ id: 'ops.config', status: 'error', detail: `Config validation failed: ${redactSecret(msg, token)}` });
+      checks.push({ id: 'ops.config', status: 'error', detail: `Config validation failed: ${redactSecrets(msg, secrets)}` });
     }
   }
 
@@ -215,6 +317,23 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       verifyChannel('ltPanelChannelId', loadedConfig.schedule.ltPanelChannelId, 'text');
       verifyChannel('ticketCategoryId', loadedConfig.schedule.ticketCategoryId, 'category');
       verifyChannel('BOT_TEST_CHANNEL_ID', loadedConfig.testChannelId, 'text');
+      if (phase2Settings) {
+        for (const qChId of phase2Settings.chatSearch.channelIds) {
+          const found = byId.get(qChId);
+          if (!found) {
+            checks.push({ id: `discord.channel.phase2ChatSearch.${qChId}`, status: 'error', detail: `Phase 2 chat search channel (${qChId}) not found in guild` });
+          } else {
+            const okType = isQuestionChannelType(found.type);
+            checks.push({
+              id: `discord.channel.phase2ChatSearch.${qChId}`,
+              status: okType ? 'ok' : 'error',
+              detail: okType
+                ? `Phase 2 chat search channel -> #${found.name} (${found.id})`
+                : `Phase 2 chat search channel (${found.id}) has unexpected channel type ${found.type}`,
+            });
+          }
+        }
+      }
 
       const roles = await probe.getGuildRoles(loadedConfig.schedule.guildId);
       const roleSet = new Set(roles.map((r) => r.id));
@@ -224,10 +343,18 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
           ? { id: 'discord.roles', status: 'ok', detail: `All ${loadedConfig.schedule.operatorRoleIds.length} operator role(s) exist in guild` }
           : { id: 'discord.roles', status: 'error', detail: `Missing operator role(s) in guild: ${missingRoles.join(', ')}` },
       );
+      if (phase2Settings) {
+        const missingMaintRoles = phase2Settings.maintenance.roleIds.filter((r) => !roleSet.has(r));
+        checks.push(
+          missingMaintRoles.length === 0
+            ? { id: 'discord.phase2Roles', status: 'ok', detail: `All ${phase2Settings.maintenance.roleIds.length} Phase 2 maintenance role(s) exist in guild` }
+            : { id: 'discord.phase2Roles', status: 'error', detail: `Missing Phase 2 maintenance role(s) in guild: ${missingMaintRoles.join(', ')}` },
+        );
+      }
 
       const registered = await probe.getGuildCommands(loadedConfig.applicationId, loadedConfig.schedule.guildId);
       const regNames = new Set(registered.map((c) => c.name));
-      const expectedNames = buildGuildCommandManifest().map((c) => c.name);
+      const expectedNames = buildGuildCommandManifest({ phase2Enabled: !!phase2Settings }).map((c) => c.name);
       const expectedSet = new Set(expectedNames);
       const missingCmds = expectedNames.filter((n) => !regNames.has(n));
       const extraCmds = [...regNames].filter((n) => !expectedSet.has(n));
@@ -246,7 +373,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       );
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      checks.push({ id: 'discord.probe', status: 'error', detail: `Read-only Discord API probe failed: ${redactSecret(msg, token)}` });
+      checks.push({ id: 'discord.probe', status: 'error', detail: `Read-only Discord API probe failed: ${redactSecrets(msg, secrets)}` });
     }
   } else if (options.checkDiscord) {
     checks.push({
@@ -258,7 +385,9 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
 
   const errors = checks.filter((c) => c.status === 'error');
   const warnings = checks.filter((c) => c.status === 'warn');
-  const commandNames = buildGuildCommandManifest().map((c) => c.name);
+  const phase2Enabled = !!phase2Settings;
+  const commandNames = buildGuildCommandManifest({ phase2Enabled }).map((c) => c.name);
+  const requiredIntents = phase2Enabled ? PHASE2_GATEWAY_INTENTS : REQUIRED_GATEWAY_INTENTS;
 
   return {
     ok: errors.length === 0,
@@ -267,19 +396,26 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
     warnings,
     ...(inviteResult?.ok ? { inviteUrl: inviteResult.value } : {}),
     requiredPermissionsBitfield: REQUIRED_BOT_PERMISSIONS_BITFIELD.toString(),
-    requiredIntents: REQUIRED_GATEWAY_INTENTS,
+    requiredIntents,
     commandNames,
+    phase2Enabled,
   };
 }
 
 export function formatDoctorReport(report: DoctorReport): string {
-  const lines: string[] = ['=== VRC-AI-Bot Phase 1 Discord Preflight Doctor ==='];
+  const title = report.phase2Enabled
+    ? '=== VRC-AI-Bot Phase 2 Discord Preflight Doctor ==='
+    : '=== VRC-AI-Bot Phase 1 Discord Preflight Doctor ===';
+  const lines: string[] = [title];
   for (const check of report.checks) {
     const badge = check.status === 'ok' ? '[OK]  ' : check.status === 'warn' ? '[WARN]' : '[ERR] ';
     lines.push(`${badge} ${check.id}: ${check.detail}`);
   }
   lines.push('');
-  lines.push(`Gateway Intents required: ${report.requiredIntents.join(', ')} (privileged intents NOT required)`);
+  const intentNote = report.phase2Enabled
+    ? '(Discord Developer Portal で Message Content Intent の有効化が必要)'
+    : '(privileged intents NOT required)';
+  lines.push(`Gateway Intents required: ${report.requiredIntents.join(', ')} ${intentNote}`);
   lines.push(`Permissions bitfield: ${report.requiredPermissionsBitfield}`);
   lines.push(`Required permissions: ${REQUIRED_BOT_PERMISSION_ENTRIES.map((p) => p.name).join(', ')}`);
   lines.push(`Guild commands manifest: ${report.commandNames.map((n) => `/${n}`).join(', ')}`);

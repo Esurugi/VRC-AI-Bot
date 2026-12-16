@@ -5,20 +5,38 @@
 import { Result } from '../../shared/types.js';
 import type { Clock } from '../../shared/types.js';
 
+export interface OpenRouterProviderPreferences {
+  readonly order?: readonly string[];
+  readonly allowFallbacks?: boolean;
+}
+
+export interface OpenRouterReasoningConfig {
+  readonly enabled?: boolean;
+  readonly effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+  readonly exclude?: boolean;
+}
+
 export interface LlmRequest {
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   temperature?: number;
   maxTokens?: number;
   model?: string;
+  provider?: OpenRouterProviderPreferences;
+  reasoning?: OpenRouterReasoningConfig;
+  responseFormat?: { readonly type: 'json_object' };
+  signal?: AbortSignal;
 }
 
 export interface LlmResponse {
   content: string;
   model: string;
+  provider?: string;
   usage?: {
     promptTokens: number;
     completionTokens: number;
     totalTokens: number;
+    reasoningTokens?: number;
+    costUsd?: number;
   } | undefined;
   finishReason: 'stop' | 'length' | 'content_filter' | 'tool_calls' | 'error';
   latencyMs: number;
@@ -52,7 +70,11 @@ export type { Clock };
 
 export interface OpenRouterClientConfig {
   apiKey: string;
-  model: string; // Must be :free tagged
+  model: string; // Must be :free tagged unless allowPaidModel is explicitly true
+  allowPaidModel?: boolean;
+  maxCostUsd?: number;
+  provider?: OpenRouterProviderPreferences;
+  reasoning?: OpenRouterReasoningConfig;
   rpmLimit: number;
   rpdLimit: number;
   baseUrl?: string;
@@ -61,8 +83,8 @@ export interface OpenRouterClientConfig {
 }
 
 export function validateFreeModel(model: string): Result<void, string> {
-  if (!model.endsWith(':free') && !model.startsWith('openrouter/free')) {
-    return Result.err(`Model must be a free model (ending with :free or openrouter/free): ${model}`);
+  if (!(/^[^\s:]+:free$/.test(model) || model === 'openrouter/free')) {
+    return Result.err('Model must be a free model (ending with :free or openrouter/free)');
   }
   return Result.ok(undefined);
 }

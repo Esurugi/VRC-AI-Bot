@@ -1,0 +1,34 @@
+# RustXNG v0.40.1 non-Google search engine overlay for VRC-AI-Bot Phase 2
+# Usage: rustxng --profile standard --config config/rustxng-non-google.toml -b 127.0.0.1 -p 8888
+# Policy: Google engines (google, google_news, google_scholar, etc.) are NEVER enabled.
+# Only non-Google general/web engines verified via live probing are enabled here.
+
+[[engines]]
+name = "yahoo"
+disabled = false
+timeout = 3.0
+
+[[engines]]
+name = "yahoo japan"
+disabled = false
+timeout = 3.0
+
+[[engines]]
+name = "naver"
+disabled = false
+timeout = 3.0
+
+[[engines]]
+name = "keenable"
+disabled = false
+timeout = 3.0
+
+[[engines]]
+name = "seznam"
+disabled = false
+timeout = 3.0
+
+[[engines]]
+name = "fynd"
+disabled = false
+timeout = 3.0

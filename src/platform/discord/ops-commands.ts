@@ -17,3 +17,11 @@ export function opsCommand(): RESTPostAPIChatInputApplicationCommandsJSONBody {
 export function buildOpsCommandManifest(): readonly RESTPostAPIChatInputApplicationCommandsJSONBody[] {
   return [openCommand(), opsCommand()];
 }
+
+/**
+ * Phase 2 v2 unifies chat search into natural conversation (no /workflow-switch command).
+ * Guild command surface remains strictly /open and /ops in both Phase 1 and Phase 2.
+ */
+export function buildPhase2CommandManifest(): readonly RESTPostAPIChatInputApplicationCommandsJSONBody[] {
+  return buildOpsCommandManifest();
+}
