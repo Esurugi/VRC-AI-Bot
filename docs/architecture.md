@@ -59,7 +59,8 @@ migrations/
 ├── 004_llm_request_reservations.sql    # OpenRouter 無料枠の事前予約台帳（llm_request_reservations）
 ├── 005_retry_ledger.sql                # 永続再試行・送信不明保留台帳（retry_ledger）
 ├── 006_phase2_knowledge.sql            # 知見本文＋FTS5 trigram 索引＋同期トリガー（knowledge_documents, knowledge_fts）
-└── 007_phase2_governance.sql           # ガバナンス永続テーブル（governance_drafts/approvals/posts/incidents）
+├── 007_phase2_governance.sql           # ガバナンス永続テーブル（governance_drafts/approvals/posts/incidents）
+└── 008_chat_search_publish.sql         # Phase 2 v2 雑談検索の原子的送信予約・uncertain 保留・論点クールダウン台帳
 
 src/
 ├── shared/                             # 純粋・外部依存なし
@@ -93,9 +94,9 @@ src/
 │   │   └── public-knowledge-transport.ts # SSRF防御・DNS再検証・自動リダイレクト禁止・サイズ上限付き HTTPS 公開取得
 │   ├── discord/
 │   │   ├── bot-permissions.ts          # 必須権限ビット・Phase 1/Phase 2 Intents・ギルド固定招待 URL
-│   │   ├── command-registry.ts         # ギルド限定コマンド登録/消去（既定: /open,/ops、Phase 2有効時: +/workflow-switch）
+│   │   ├── command-registry.ts         # ギルド限定コマンド登録/消去（Phase 1/Phase 2 共通で /open, /ops のみ）
 │   │   ├── discord-gateway.ts          # 単一 Discord.js Gateway（既定: Guilds、Phase 2有効時: +GuildMessages, MessageContent）
-│   │   ├── ops-commands.ts             # /open・/ops・/workflow-switch 共通コマンド契約
+│   │   ├── ops-commands.ts             # /open・/ops 共通コマンド契約（旧 /workflow-switch は撤去済み）
 │   │   ├── ops-messages.ts / ops-modals.ts / ops-ui.ts / ops-ticket-interactions.ts
 │   │   ├── ops-interaction-handler.ts  # 運営コア操作入口＋Phase 2 UI フック
 │   │   ├── phase2-governance-ui.ts     # Phase 2 保守下書き確認承認・審査記録/誤判定取消 Ephemeral 日本語 UI
@@ -486,7 +487,7 @@ sequenceDiagram
 | **非公開非漏洩・公開投影** | `PublicationService`, `public-export.ts` | `test/ops/public-export-boundary.test.ts` | 非公開目印・取消理由・他ギルド行が全公開出力へ非混入 |
 | **週次告知・カレンダー・開場告知** | `PublicationService` | `test/ops/weekly-announcement.test.ts`, `test/ops/vrc-calendar-and-opening.test.ts` | JST 告知窓・補完 1 回・休会・不明保留・ハッシュ不一致拒否・テスト送信不汚染 pass |
 | **Phase 2 知見（K01〜K04）** | `phase2-knowledge.ts`, `006` | `test/integration/phase2-knowledge.test.ts` | 実 DB 再起動・日本語 FTS5 3 経路・可視性分離・遷移検証・トリガ故障ロールバック pass |
-| **Phase 2 質問（Q01〜Q04）** | `phase2-questions.ts`, `lifecycle.ts` | `test/qa/question-runtime.test.ts` | 明示呼びかけ・所有者世代切替・出典番号/反証/未確認・進捗重複抑止・無欠損分割 pass |
+| **Phase 2 v2 雑談高速検索（P01〜P15 + 変異テスト）** | `core/qa/*`, `platform/decision/*`, `platform/search/*`, `phase2-questions.ts` | `test/qa/chat-search-v2-*.test.ts`, `test/platform/chat-search-adapters.test.ts`, `test/qa/question-runtime.test.ts` | 15状況パターン・変異キル・Pre-Publish鮮度・RustXNG/Jev/OpenRouterFree・008原子的予約・無欠損分割 pass |
 | **Phase 2 ガバナンス（G01〜G02 + 永続化）** | `governance.ts`, `sqlite-governance-store.ts`, `007` | `test/governance/phase2-governance.test.ts`, `test/governance/phase2-governance-persistence.test.ts` | 権限照合・非公開承認・重複加算防止・実 DB 再起動後の承認/違反段階/取消保持 pass |
 | **Phase 2 予算・再試行（R01〜R02）・3 入口統合・UI** | `request-budget.ts`, `retry-ledger.ts`, `phase2-runtime.ts`, `doctor.ts`, `command-registry.ts` | `test/platform/phase2-*.test.ts`, `test/retry-ledger.test.ts`, `test/integration/phase2-runtime-wiring.test.ts` | 単一パーサ 3 入口統合・共有 SQLite 予算・枯渇時運営コア継続・SSRF 防御・Ephemeral UI pass |
 | **通貫 E2E・日本語 Ephemeral UX** | `app/`, `platform/discord/`, `core/ops` | `test/integration/ops-e2e-sqlite.test.ts`, `test/integration/ops-ux-ephemeral.test.ts` | 既定 2 コマンド・テスト導線本番非表示・ボタン/セレクト/モーダル経路・具体的日本語エラー・LLM 停止通貫 pass |
@@ -501,7 +502,7 @@ sequenceDiagram
 ### 8.1 Phase 2 実装済み契約
 
 - **知見（`src/app/phase2-knowledge.ts`, `src/platform/network/public-knowledge-transport.ts`）**：`createKnowledge(client, transport)`。ソケット IP ピン留め・128-bit IPv6 CIDR 防御・自動リダイレクト禁止付き公開取得で検証できた本文のみ SQLite（`006_phase2_knowledge.sql`）へ保存し、`LIMIT` 適用前に `guild_id`・実効 `@everyone` 権限由来の `scope` で可視性を分離する。
-- **質問＆切替（`src/app/phase2-questions.ts`, `src/app/lifecycle.ts`）**：`createQuestions(config, guildId, botId)`。許可チャンネルおよびフォーラム配下スレッドでの明示呼びかけのみ受理し、質問者本人の `/workflow-switch` による世代切替・出典番号付け・反証/未確認分離・全チャンク `allowedMentions` 制御付き安全分割を行う。
+- **非メンション雑談高速検索 v2（`src/core/qa/*`, `src/platform/decision/*`, `src/platform/search/*`, `src/platform/llm/chat-search-answer-adapter.ts`, `src/app/phase2-questions.ts`）**：`ScopeGate / LocalGate → ContextBinder → DecisionPort (Jev / OpenRouterFree / mock / off) → VisibleFTS → QueryCompiler → SearchProvider (RustXNG) → PublicEvidenceReader (SSRF防御) → AnswerPort (OpenRouter :free・人工 maxTokens 制限なし・ティラピコ口調 B) → Pre-Publish Freshness Check & SQLite 原子的予約 (008_chat_search_publish.sql) → Discord`。旧 `/workflow-switch`・専用深掘りモード・定型進捗投稿は完全撤去し、ギルドコマンドは `/open`・`/ops` の 2 コマンドに統一。
 - **ガバナンス（`src/core/governance/governance.ts`, `src/platform/storage/repositories/sqlite-governance-store.ts`）**：`createGovernance(options)` ＋ `GovernanceStore` ポート。非公開保守下書き登録/承認（`private-draft` 限定・自己承認拒否）、段階的違反検知（`none` / `warning` / `human-review`、`action: 'human_review_only'`・自動制裁なし）、誤判定取消を SQLite（`007_phase2_governance.sql`）へ永続化し、`/ops` の Ephemeral 日本語 UI から操作する。通常 Bot にコード実行・Git・PR・無許可外部送信能力を持たせない。
 - **単一設定パーサ（`src/platform/phase2-settings.ts`）**：`parsePhase2Settings` / `loadPhase2SettingsFromEnv`。起動（`main.ts` / `phase2-runtime.ts`）・`doctor.ts`・`command-registry.ts` の 3 入口で共通利用し、未設定は Phase 1 既定互換、不正設定は入力生値をエコーせず安全に無効化する。
 

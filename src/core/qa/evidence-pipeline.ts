@@ -1,0 +1,146 @@
+// src/core/qa/evidence-pipeline.ts
+// Visible FTS -> SearchProvider (max 1) -> EvidenceReader (max 1) pipeline (zero external deps)
+
+import type {
+  CompiledSearchQuery,
+  DecisionFocus,
+  EvidenceReaderPort,
+  SearchProvider,
+  TopicCandidate,
+  VerifiedEvidence,
+  VisibleFtsPort,
+} from '../../ports/chat-search.js';
+import { extractPublishedDate, isSafeHttpsUrl } from './chat-search-reservations.js';
+
+export interface EvidenceLookupParams {
+  readonly guildId: string;
+  readonly channelId: string;
+  readonly candidate: TopicCandidate;
+  readonly focus: DecisionFocus;
+  readonly compiled: CompiledSearchQuery;
+  readonly ftsMaxAgeMs: number;
+  readonly searchTimeoutMs?: number;
+  readonly readTimeoutMs?: number;
+  readonly nowMs: () => number;
+  readonly remainingMs: () => number;
+  readonly checkFreshness: (candidate: TopicCandidate) => string | undefined;
+  readonly recordExternalCall: (kind: 'W' | 'R') => void;
+  readonly recordFtsCall: () => void;
+  readonly recordStageLatency: (stage: string, ms: number) => void;
+  readonly fts: VisibleFtsPort;
+  readonly search: SearchProvider;
+  readonly reader: EvidenceReaderPort;
+}
+
+export type EvidenceLookupOutcome =
+  | { readonly ok: true; readonly evidence: VerifiedEvidence }
+  | { readonly ok: false; readonly abortSilent: true; readonly reason: string }
+  | { readonly ok: false; readonly abortSilent: false; readonly reason: string };
+
+export async function acquireVerifiedEvidence(
+  params: EvidenceLookupParams,
+): Promise<EvidenceLookupOutcome> {
+  // 1) Same-guild public FTS lookup within freshness TTL & with footnotes
+  const tFts = params.nowMs();
+  params.recordFtsCall();
+  const ftsHits = await params.fts.lookup({
+    guildId: params.guildId,
+    channelId: params.channelId,
+    query: params.compiled.entity,
+    maxAgeMs: params.ftsMaxAgeMs,
+    nowMs: params.nowMs(),
+  });
+  params.recordStageLatency('fts', params.nowMs() - tFts);
+
+  const freshFts = ftsHits.find((h) => {
+    const age = params.nowMs() - Date.parse(h.fetchedAt);
+    return (
+      Number.isFinite(age) &&
+      age >= 0 &&
+      age <= params.ftsMaxAgeMs &&
+      isSafeHttpsUrl(h.url) &&
+      h.body.trim().length > 0 &&
+      h.footnotes.length > 0
+    );
+  });
+
+  if (freshFts) {
+    return {
+      ok: true,
+      evidence: {
+        evidenceId: 'ev-fts-1',
+        url: freshFts.url,
+        title: freshFts.title,
+        kind: freshFts.kind,
+        excerpt: freshFts.body.slice(0, 800),
+        footnotes: freshFts.footnotes,
+        fetchedAt: freshFts.fetchedAt,
+        fromFts: true,
+        bodyHash: `fts:${freshFts.url}`,
+      },
+    };
+  }
+
+  // 2) Live Search (max 1)
+  const beforeSearchFresh = params.checkFreshness(params.candidate);
+  if (beforeSearchFresh) return { ok: false, abortSilent: true, reason: beforeSearchFresh };
+  if (params.remainingMs() <= 200) return { ok: false, abortSilent: true, reason: 'deadline_exceeded' };
+
+  const tSearch = params.nowMs();
+  params.recordExternalCall('W');
+  const searchRes = await params.search.search(params.compiled, {
+    deadlineMs: Math.min(params.remainingMs(), params.searchTimeoutMs ?? 1500),
+    maxResults: 5,
+  });
+  params.recordStageLatency('search', params.nowMs() - tSearch);
+
+  if (!searchRes.ok || searchRes.value.hits.length === 0) {
+    return {
+      ok: false,
+      abortSilent: false,
+      reason: searchRes.ok ? 'search_empty' : `search_${searchRes.error}`,
+    };
+  }
+
+  // 3) EvidenceReader (max 1 primary page)
+  const beforeReadFresh = params.checkFreshness(params.candidate);
+  if (beforeReadFresh) return { ok: false, abortSilent: true, reason: beforeReadFresh };
+  if (params.remainingMs() <= 200) return { ok: false, abortSilent: true, reason: 'deadline_exceeded' };
+
+  const candidateHit = searchRes.value.hits.find((h) => isSafeHttpsUrl(h.url));
+  if (!candidateHit) return { ok: false, abortSilent: false, reason: 'no_https_candidate' };
+
+  const tRead = params.nowMs();
+  params.recordExternalCall('R');
+  const readRes = await params.reader.read(candidateHit.url, {
+    deadlineMs: Math.min(params.remainingMs(), params.readTimeoutMs ?? 1500),
+    requiredAxes: params.candidate.exceptionAxes,
+    expectedKind:
+      params.candidate.domainKind === 'official_spec'
+        ? 'official'
+        : params.candidate.domainKind === 'paper' || params.candidate.domainKind === 'code_release'
+          ? 'original'
+          : 'practice',
+  });
+  params.recordStageLatency('read', params.nowMs() - tRead);
+
+  if (!readRes.ok) {
+    return { ok: false, abortSilent: false, reason: `read_${readRes.error}` };
+  }
+
+  const doc = readRes.value;
+  if (!isSafeHttpsUrl(doc.url) || !doc.excerpt.trim()) {
+    return { ok: false, abortSilent: false, reason: 'invalid_evidence' };
+  }
+  if (params.focus === 'exception' && doc.footnotes.length === 0) {
+    return { ok: false, abortSilent: false, reason: 'missing_condition' };
+  }
+  const pubDate = doc.publishedDate ?? extractPublishedDate(doc.excerpt);
+  return {
+    ok: true,
+    evidence: {
+      ...doc,
+      ...(pubDate ? { publishedDate: pubDate } : {}),
+    },
+  };
+}

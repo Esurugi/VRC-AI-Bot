@@ -4,7 +4,7 @@
 
 > **安全ガード（前提）**
 > - **Phase 1 既定互換**：`BOT_PHASE2_CONFIG_PATH` が未設定（または `mode: "off"`）の既定状態では `GatewayIntentBits.Guilds` のみ・登録コマンドは `/open` と `/ops` の 2 コマンドのみで、OpenRouter 等の LLM API キー不要（完全 LLM 非依存）で稼働します。
-> - **Phase 2 明示有効化**：`BOT_PHASE2_CONFIG_PATH` に隔離ギルド向け設定 JSON（`config/phase2-config.example.json` 参照）を指定した場合のみ、単一パーサ経由で起動（`pnpm dev:phase2`）・`discord:doctor`・`discord:register-commands` の 3 入口へ連動し、`GuildMessages` / `MessageContent` Intent および `/workflow-switch` が有効になります。設定検証に失敗した場合は Phase 2 を安全に無効化・登録拒否します。
+> - **Phase 2 明示有効化**：`BOT_PHASE2_CONFIG_PATH` に隔離ギルド向け設定 JSON（`config/phase2-config.example.json` 参照）を指定した場合のみ、単一パーサ経由で起動（`pnpm dev:phase2`）・`discord:doctor`・`discord:register-commands` の 3 入口へ連動し、`GuildMessages` / `MessageContent` Intent および非メンション雑談高速検索（RustXNG × DecisionPort）が有効になります。ギルドコマンドは Phase 1 / Phase 2 共通で `/open` と `/ops` のみです（旧 `/workflow-switch` は撤去済み）。設定検証に失敗した場合は Phase 2 を安全に無効化・登録拒否します。
 > - スラッシュコマンド登録（`pnpm discord:register-commands`）は **ギルド限定（`DISCORD_GUILD_ID` 必須）** であり、グローバル登録はコード上で禁止されています。また `BOT_OPS_CONFIG_PATH` および `BOT_PHASE2_CONFIG_PATH` の `guildId` と不一致の場合は登録を拒否します。
 > - テスト送信機能は **`BOT_TEST_CHANNEL_ID` が設定された検証環境でのみ `/ops` の Ephemeral 運営メニューに表示** されます（本番未設定時は完全非表示）。
 > - テスト用環境ファイル（`.env.test`）、テスト用設定（`config/ops-config.test.json`, `config/phase2-config.test.json`）、テスト用 SQLite DB（`./.tmp/test-guild.sqlite`）はすべて `.gitignore` 対象です。秘密値や実ギルド ID をコミットしないでください。
@@ -104,12 +104,9 @@ pnpm discord:register-commands -- --dry-run --env .env.test
 pnpm discord:register-commands -- --env .env.test
 ```
 
-登録されるコマンド（短い英語名・完全日本語説明）：
-- **Phase 1 既定（`BOT_PHASE2_CONFIG_PATH` 未設定時：2 コマンドのみ）**
-  - **`/open`**：【運営】AI集会の開場告知をDiscordへ即時投稿する（1 コマンド即時送信）
-  - **`/ops`**：【運営】運営メニューを表示する（自分にだけ見えます）
-- **Phase 2 明示有効時（`BOT_PHASE2_CONFIG_PATH` 有効時：上記＋1 コマンド）**
-  - **`/workflow-switch`**：質問の回答方式（解説／調査）を切り替える（オプション：`message`＝元質問メッセージ ID、`mode`＝解説／調査）
+登録されるコマンド（短い英語名・完全日本語説明、Phase 1 / Phase 2 共通で 2 コマンドのみ）：
+- **`/open`**：【運営】AI集会の開場告知をDiscordへ即時投稿する（1 コマンド即時送信）
+- **`/ops`**：【運営】運営メニューを表示する（自分にだけ見えます）
 
 ---
 
@@ -183,18 +180,18 @@ pnpm dev:phase2 -- --env .env.test
 
 ---
 
-## 4.5 実機テスト チェックリスト（Phase 2 明示有効化時）
+## 4.5 実機テスト チェックリスト（Phase 2 v2 明示有効化時）
 
-`config/phase2-config.example.json` を `config/phase2-config.test.json` へコピーし、隔離テストギルドの `guildId`・`questionChannelIds`・`maintenance.roleIds` を記入して `.env.test` に `BOT_PHASE2_CONFIG_PATH=./config/phase2-config.test.json` を設定します（トークンは JSON に書かない）。
+`config/phase2-config.example.json` を `config/phase2-config.test.json` へコピーし、隔離テストギルドの `guildId`・`chatSearch.channelIds`・`maintenance.roleIds` を記入して `.env.test` に `BOT_PHASE2_CONFIG_PATH=./config/phase2-config.test.json` を設定します（トークンは JSON に書かない）。テスト検証で Jev 残高を消費しないため、`chatSearch.decisionProvider` を `"openrouter_free"` に設定します。
 
 1. **事前点検・コマンド登録同期**：
-   - [ ] `pnpm discord:doctor -- --env .env.test --check-discord` で `phase2.config: [OK]`・`Gateway Intents required: Guilds, GuildMessages, MessageContent`・`Guild commands manifest: /open, /ops, /workflow-switch` が表示される。
-   - [ ] `pnpm discord:register-commands -- --env .env.test` で隔離ギルドへ `/open`, `/ops`, `/workflow-switch` が登録される。
-2. **統合起動と明示呼びかけ・質問切替**：
+   - [ ] `pnpm discord:doctor -- --env .env.test --check-discord` で `phase2.config: [OK]`・`Gateway Intents required: Guilds, GuildMessages, MessageContent`・`Guild commands manifest: /open, /ops`（旧 `/workflow-switch` なし）が表示される。
+   - [ ] `pnpm discord:register-commands -- --env .env.test` で隔離ギルドへ `/open`, `/ops` のみが登録される。
+2. **統合起動と非メンション雑談高速検索（距離感 B）**：
    - [ ] `pnpm dev:phase2 -- --env .env.test` で単一 Gateway 接続のまま起動する（`OPENROUTER_API_KEY` 未設定でも `/ops` と `/open` は 100% 動作）。
-   - [ ] `questionChannelIds` 内のチャンネルで疑問符のみ・他者宛投稿には無応答であり、Bot 宛メンション／返信のみ応答する。
-   - [ ] 質問者本人が同チャンネルで `/workflow-switch` を実行すると回答方式が切り替わり、他者・別チャンネルからの切替は Ephemeral で拒否される。
-   - [ ] 全応答チャンクで意図しないメンション通知（`@everyone` 等）が発生しない。
+   - [ ] `chatSearch.channelIds` 内の公開チャンネルで、感想・名指し・疑問符単独には無応答であり、未解決の具体的な疑問（Quest PB / Show Avatar、Q4_K_M 等）にのみ 1〜3 文＋ホスト検証済み URL で静かに補足する（`allowedMentions` 無通知）。
+   - [ ] 同一論点の 60 秒以内の再投稿、および別人先着回答・元投稿削除時は静かに自己キャンセルされる。
+   - [ ] 非公開チャンネル・未許可チャンネルでは完全無反応（外部送信 0）。
 3. **知見保存＆ガバナンス Ephemeral UI・再起動耐性**：
    - [ ] 公開 HTTPS URL を添えた自然文保存依頼が成功し、Bot 再起動後も同ギルドの質問・検索から出典付きで引用できる（限定チャンネルの知見は公開先へ漏れない）。
    - [ ] 通常チャンネルで `/ops` を実行すると、既存運営ボタンに加えて **`保守下書きを確認`** / **`審査記録・誤判定取消`** が Ephemeral 表示される（`BOT_TEST_CHANNEL_ID` 未設定時はテスト送信ボタン非表示）。

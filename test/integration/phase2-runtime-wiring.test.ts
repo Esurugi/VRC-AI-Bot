@@ -27,7 +27,7 @@ import {
   isPublicIpAddress,
   type PinnedPeer,
 } from '../../src/platform/network/public-knowledge-transport.js';
-import type { IsoDate } from '../../src/shared/types.js';
+import { Result, type IsoDate } from '../../src/shared/types.js';
 
 const APP_ID = '111111111111111111';
 const GUILD_ID = '222222222222222222';
@@ -35,7 +35,7 @@ const ANNOUNCE_ID = '222222222222222223';
 const PANEL_ID = '222222222222222224';
 const CATEGORY_ID = '222222222222222225';
 const OPS_ROLE_ID = '222222222222222226';
-const QUESTION_CH_ID = '222222222222222230';
+const CHAT_CH_ID = '222222222222222230';
 const MAINT_ROLE_ID = '222222222222222231';
 const USER_ID = '222222222222222240';
 const AUTHOR_ID = '222222222222222241';
@@ -86,9 +86,17 @@ function writeFixtures(dir: string) {
     JSON.stringify({
       mode: 'phase2',
       guildId: GUILD_ID,
-      questionChannelIds: [QUESTION_CH_ID],
-      classification: { ambiguity: 'explain_then_switch' },
-      research: { maxPrimarySources: 3, maxRequestsPerQuestion: 5, progressIntervalMs: 30_000 },
+      chatSearch: {
+        channelIds: [CHAT_CH_ID],
+        shadowOnly: false,
+        decisionProvider: 'mock',
+        cooldownMs: 60_000,
+        deadlineMs: 4_000,
+        ftsMaxAgeMs: 604_800_000,
+        nonMentionDailyCap: 30,
+        jevMonthlyBudgetUsd: 1.0,
+        rustxngEndpoint: 'http://127.0.0.1:8888',
+      },
       maintenance: { roleIds: [MAINT_ROLE_ID], draftTtlMs: 86_400_000 },
       moderation: { reviewThreshold: 2, action: 'human_review_only' },
       retry: { delaysMs: [300_000, 1_800_000], timeoutMs: 30_000 },
@@ -98,7 +106,7 @@ function writeFixtures(dir: string) {
   return { templatePath, opsPath, phase2Path, dbPath };
 }
 
-test('Single parser across doctor, command-registry, and runtime enforces Phase 1 default and Phase 2 opt-in', async (t) => {
+test('Single parser across doctor, command-registry, and runtime enforces Phase 1 default and Phase 2 v2 opt-in without /workflow-switch', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'vrc-p2-entries-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { opsPath, phase2Path, dbPath } = writeFixtures(dir);
@@ -125,7 +133,7 @@ test('Single parser across doctor, command-registry, and runtime enforces Phase 
   const rtOff = createPhase2Runtime({ config: loadConfig(baseEnv), env: baseEnv });
   try {
     assert.equal(rtOff.phase2Enabled, false);
-    assert.equal(rtOff.runtime.questions, undefined);
+    assert.equal(rtOff.runtime.chatSearchController, undefined);
     const intentsOff = rtOff.runtime.gateway.getClient().options.intents;
     assert.equal(intentsOff.has(GatewayIntentBits.Guilds), true);
     assert.equal(intentsOff.has(GatewayIntentBits.MessageContent), false);
@@ -134,7 +142,7 @@ test('Single parser across doctor, command-registry, and runtime enforces Phase 
     rtOff.runtime.close();
   }
 
-  // 2) Valid Phase 2 config -> adds GuildMessages/MessageContent + /workflow-switch
+  // 2) Valid Phase 2 v2 config -> adds GuildMessages/MessageContent, keeps ONLY /open and /ops (no /workflow-switch)
   const p2Env: NodeJS.ProcessEnv = { ...baseEnv, BOT_PHASE2_CONFIG_PATH: phase2Path };
   const probe: DiscordProbeClient = {
     getSelf: async () => ({ id: APP_ID, username: 'Tirapiko' }),
@@ -143,32 +151,27 @@ test('Single parser across doctor, command-registry, and runtime enforces Phase 
       { id: ANNOUNCE_ID, name: 'announce', type: ChannelType.GuildText },
       { id: PANEL_ID, name: 'lt-panel', type: ChannelType.GuildText },
       { id: CATEGORY_ID, name: 'lt-tickets', type: ChannelType.GuildCategory },
-      { id: QUESTION_CH_ID, name: 'questions', type: ChannelType.GuildForum },
+      { id: CHAT_CH_ID, name: 'chat', type: ChannelType.GuildForum },
     ],
     getGuildRoles: async () => [
       { id: OPS_ROLE_ID, name: 'Ops' },
       { id: MAINT_ROLE_ID, name: 'Maintainer' },
     ],
-    getGuildCommands: async () => [{ name: 'open' }, { name: 'ops' }, { name: 'workflow-switch' }],
+    getGuildCommands: async () => [{ name: 'open' }, { name: 'ops' }],
   };
   const docOn = await runDoctor({ env: p2Env, checkDiscord: true, probe });
   assert.equal(docOn.ok, true);
   assert.equal(docOn.phase2Enabled, true);
   assert.deepEqual(docOn.requiredIntents, ['Guilds', 'GuildMessages', 'MessageContent']);
-  assert.deepEqual(docOn.commandNames, ['open', 'ops', 'workflow-switch']);
+  assert.deepEqual(docOn.commandNames, ['open', 'ops']);
   assert.match(formatDoctorReport(docOn), /Message Content Intent/);
 
   const manifestOn = buildGuildCommandManifest({ phase2Enabled: true });
-  const sw = manifestOn.find((c) => c.name === 'workflow-switch');
-  assert.ok(sw);
-  assert.match(sw.description, /[ぁ-んァ-ヶ一-龠]/);
-  for (const opt of sw.options ?? []) {
-    assert.match(opt.description, /[ぁ-んァ-ヶ一-龠]/);
-  }
+  assert.deepEqual(manifestOn.map((c) => c.name), ['open', 'ops']);
 
   const regOn = await syncGuildCommands({ mode: 'register', dryRun: true, env: p2Env });
   assert.equal(regOn.ok, true);
-  if (regOn.ok) assert.deepEqual(regOn.value.commandNames, ['open', 'ops', 'workflow-switch']);
+  if (regOn.ok) assert.deepEqual(regOn.value.commandNames, ['open', 'ops']);
 
   // 3) Invalid Phase 2 config & placeholder OpenRouter key -> safe rejection without value echo
   const invalidPath = join(dir, 'phase2-invalid.json');
@@ -201,7 +204,7 @@ test('Single parser across doctor, command-registry, and runtime enforces Phase 
   });
   try {
     assert.equal(rtBad.phase2Enabled, false);
-    assert.equal(rtBad.runtime.questions, undefined);
+    assert.equal(rtBad.runtime.chatSearchController, undefined);
     assert.ok(warnings.some((w) => w.includes('Phase 2')));
     assert.doesNotMatch(warnings.join('\n'), /CANARY_SECRET|leakKey/);
   } finally {
@@ -284,7 +287,7 @@ test('OpenRouter uses shared persistent SQLite budget and ops core stays 100% op
   }
 });
 
-test('Phase 2 live questions integration: forum threads, effective scope, governance.post, research claims, and Ephemeral UI restart persistence', async (t) => {
+test('Phase 2 v2 live integration: knowledge save, non-mention fast search via FTS, governance.post, and Ephemeral UI restart persistence', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'vrc-p2-live-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { opsPath, phase2Path, dbPath } = writeFixtures(dir);
@@ -317,19 +320,19 @@ test('Phase 2 live questions integration: forum threads, effective scope, govern
     const publicThread = {
       guildId: GUILD_ID,
       type: ChannelType.PublicThread,
-      parentId: QUESTION_CH_ID,
+      parentId: CHAT_CH_ID,
       parent: publicParent,
       isThread: () => true,
     };
     const privateThread = {
       guildId: GUILD_ID,
       type: ChannelType.PrivateThread,
-      parentId: QUESTION_CH_ID,
+      parentId: CHAT_CH_ID,
       parent: publicParent,
       isThread: () => true,
     };
     const channelsCache = new Map<string, unknown>([
-      [QUESTION_CH_ID, publicParent],
+      [CHAT_CH_ID, publicParent],
       [FORUM_THREAD_ID, publicThread],
       [LIMITED_CH_ID, limitedCh],
       [PRIVATE_THREAD_ID, privateThread],
@@ -360,14 +363,13 @@ test('Phase 2 live questions integration: forum threads, effective scope, govern
     async fetch() {
       return {
         kind: 'body' as const,
-        title: 'VRChat音ズレ対策',
-        body: 'VRChat音ズレ対策では\n音声バッファを見直します。',
+        title: 'VRChat PhysBones Show Avatar',
+        body: 'VRChat PhysBones Show Avatar Quest mobile hard limit: max 8 components. However, exceeding components remain disabled even with Show Avatar.',
         fetchedAt: fixedNow.toISOString(),
       };
     },
   };
 
-  // Boot 1: drive real start() + forum thread messages + governance.post + Ephemeral draft modal & approval
   const g1 = createFakeGateway();
   const c1 = createPhase2Runtime({
     config: loadConfig(envProd),
@@ -375,10 +377,18 @@ test('Phase 2 live questions integration: forum threads, effective scope, govern
     clock,
     gateway: g1.fakeGateway as never,
     knowledgeTransport: transport,
+    answerPort: {
+      compose: async (req) =>
+        Result.ok({
+          text: 'Quest単体はShow AvatarでもPhysBones上限超過分は無効のままになるよ。',
+          citedEvidenceIds: [req.evidence.evidenceId],
+          model: 'mock:free',
+          latencyMs: 20,
+        }),
+    },
     logger: { info: () => {}, warn: () => {}, error: () => {} },
   });
 
-  // Verify effective scope checks on guild/channel/thread variants
   assert.equal(resolveTrustedChannelScope(g1.fakeGateway as never, GUILD_ID, FORUM_THREAD_ID), 'public');
   assert.equal(resolveTrustedChannelScope(g1.fakeGateway as never, GUILD_ID, LIMITED_CH_ID), 'limited');
   assert.equal(resolveTrustedChannelScope(g1.fakeGateway as never, GUILD_ID, PRIVATE_THREAD_ID), 'limited');
@@ -386,13 +396,13 @@ test('Phase 2 live questions integration: forum threads, effective scope, govern
 
   const stop1 = await start(c1.runtime);
   try {
-    // 1) Save public knowledge from forum thread under QUESTION_CH_ID
+    // 1) Save public knowledge via explicit mention
     g1.bus.emit(Events.MessageCreate, {
       guildId: GUILD_ID,
       channelId: FORUM_THREAD_ID,
       channel: g1.publicThread,
       id: '300000000000000001',
-      content: `<@${APP_ID}> この記事を覚えておいて https://public.example.org/audio`,
+      content: `<@${APP_ID}> この記事を覚えておいて https://creators.vrchat.com/avatars/avatar-performance-ranking-system/`,
       author: { id: AUTHOR_ID, bot: false },
       reference: null,
       mentions: { users: new Map([[APP_ID, { id: APP_ID }]]) },
@@ -401,20 +411,26 @@ test('Phase 2 live questions integration: forum threads, effective scope, govern
     await flush();
     assert.ok(sentMessages.some((m) => m.channelId === FORUM_THREAD_ID && m.content.includes('知見へ保存しました')));
 
-    // 2) Research question in forum thread produces cited public evidence via render()
+    // 2) Non-mention chat question hits saved FTS evidence and appends host-verified URL
     g1.bus.emit(Events.MessageCreate, {
       guildId: GUILD_ID,
       channelId: FORUM_THREAD_ID,
       channel: g1.publicThread,
       id: '300000000000000002',
-      content: `<@${APP_ID}> VRChat音ズレ対策を調査してください`,
+      content: 'QuestでShow Avatar押せばPBも戻るんだっけ',
       author: { id: AUTHOR_ID, bot: false },
       reference: null,
-      mentions: { users: new Map([[APP_ID, { id: APP_ID }]]) },
+      mentions: { users: new Map() },
       attachments: new Map(),
     });
     await flush();
-    assert.ok(sentMessages.some((m) => m.content.includes('[1]') && m.content.includes('https://public.example.org/audio')));
+    assert.ok(
+      sentMessages.some(
+        (m) =>
+          m.content.includes('PhysBones') &&
+          m.content.includes('https://creators.vrchat.com/avatars/avatar-performance-ranking-system/'),
+      ),
+    );
 
     // 3) Bypass attempt is caught by wired governance.post and recorded in SQLite
     g1.bus.emit(Events.MessageCreate, {
@@ -491,7 +507,7 @@ test('Phase 2 live questions integration: forum threads, effective scope, govern
     await stop1();
   }
 
-  // Boot 2 (after full close & restart): verify draft approval and incident undo persisted in SQLite
+  // Boot 2: verify persistence across restart
   const g2 = createFakeGateway();
   const c2 = createPhase2Runtime({
     config: loadConfig(envProd),
@@ -517,35 +533,17 @@ test('Phase 2 live questions integration: forum threads, effective scope, govern
 });
 
 test('PublicKnowledgeTransport enforces socket IP pinning, DNS rebinding protection, and full IPv6 CIDR blocking', async () => {
-  // Full IPv6 & IPv4 private/transition address coverage
   for (const blockedIp of [
-    '127.0.0.1',
-    '10.0.0.1',
-    '169.254.169.254',
-    '100.64.0.1',
-    '192.168.1.1',
-    '::1',
-    '0:0:0:0:0:0:0:1',
-    '0:0:0:0:0:0:0:0',
-    '::ffff:127.0.0.1',
-    '0:0:0:0:0:ffff:127.0.0.1',
-    '::127.0.0.1',
-    '64:ff9b::127.0.0.1',
-    '64:ff9b:1::1',
-    '2002:7f00:1::',
-    '2001::1',
-    '100::1',
-    'fe80::1',
-    'fec0::1',
-    'fc00::1',
-    'ff02::1',
+    '127.0.0.1', '10.0.0.1', '169.254.169.254', '100.64.0.1', '192.168.1.1',
+    '::1', '0:0:0:0:0:0:0:1', '0:0:0:0:0:0:0:0', '::ffff:127.0.0.1', '0:0:0:0:0:ffff:127.0.0.1',
+    '::127.0.0.1', '64:ff9b::127.0.0.1', '64:ff9b:1::1', '2002:7f00:1::', '2001::1',
+    '100::1', 'fe80::1', 'fec0::1', 'fc00::1', 'ff02::1',
   ]) {
     assert.equal(isPublicIpAddress(blockedIp), false, `expected ${blockedIp} to be blocked`);
   }
   assert.equal(isPublicIpAddress('93.184.216.34'), true);
   assert.equal(isPublicIpAddress('2606:2800:220:1:248:1893:25c8:1946'), true);
 
-  // True DNS rebinding test: 1st lookup returns public IP, 2nd lookup returns loopback -> must deny and never dial
   let rebindCount = 0;
   const dialedPeers: PinnedPeer[] = [];
   const transport = createPublicKnowledgeTransport({
@@ -577,20 +575,17 @@ test('PublicKnowledgeTransport enforces socket IP pinning, DNS rebinding protect
     },
   });
 
-  // Bracketed IPv6 literal & trailing-dot hostnames must be rejected directly
   assert.equal(await transport.inspect('https://[::1]/a', 'target'), 'deny');
   assert.equal(await transport.inspect('https://[::ffff:127.0.0.1]/a', 'target'), 'deny');
   assert.equal(await transport.inspect('https://localhost./a', 'target'), 'deny');
   assert.equal(await transport.inspect('https://svc.internal./a', 'target'), 'deny');
   assert.equal(await transport.inspect('http://public.example.org/a', 'target'), 'deny');
 
-  // DNS rebinding sequence: target passes, connect catches rebind, fetch refuses to dial
   assert.equal(await transport.inspect('https://rebind.example.org/a', 'target'), 'allow');
   assert.equal(await transport.inspect('https://rebind.example.org/a', 'connect'), 'deny');
   assert.deepEqual(await transport.fetch('https://rebind.example.org/a'), { kind: 'failed' });
   assert.equal(dialedPeers.length, 0);
 
-  // Legitimate public URL pins approved peer to dialImpl
   assert.equal(await transport.inspect('https://public.example.org/ok', 'target'), 'allow');
   assert.equal(await transport.inspect('https://public.example.org/ok', 'connect'), 'allow');
   const okPage = await transport.fetch('https://public.example.org/ok');

@@ -70,6 +70,18 @@ export class OpenRouterClient implements LlmClient {
         return Result.err(denied);
       }
       const fetchFn = this.config.fetchImpl ?? fetch;
+      const payload: Record<string, unknown> = {
+        model,
+        messages: request.messages,
+        temperature: request.temperature ?? 0.7,
+      };
+      // Do not impose an artificial default max_tokens cap (only forward when explicitly requested)
+      if (request.maxTokens !== undefined) {
+        payload.max_tokens = request.maxTokens;
+      }
+      if (request.responseFormat) {
+        payload.response_format = request.responseFormat;
+      }
       const response = await fetchFn('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
         headers: {
@@ -78,12 +90,8 @@ export class OpenRouterClient implements LlmClient {
           'HTTP-Referer': 'https://github.com/vrc-ai-bot',
           'X-Title': 'VRC-AI-Bot',
         },
-        body: JSON.stringify({
-          model,
-          messages: request.messages,
-          temperature: request.temperature ?? 0.7,
-          max_tokens: request.maxTokens ?? 1000,
-        }),
+        body: JSON.stringify(payload),
+        ...(request.signal ? { signal: request.signal } : {}),
       });
 
       const latencyMs = Date.now() - startTime;

@@ -12,9 +12,11 @@ import {
   isValidSnowflake,
 } from '../platform/discord/bot-permissions.js';
 import { buildGuildCommandManifest } from '../platform/discord/command-registry.js';
+import { detectTypesafeEnvConfig } from '../platform/decision/jev-decision-adapter.js';
 import { validateFreeModel } from '../platform/llm/ports.js';
+import { validateRustXngEndpoint } from '../shared/url-validation.js';
 import { loadConfig, type AppConfig } from './config.js';
-import { isPlaceholderSecret, loadEnvFile, parseEnvArg, redactSecrets } from './env.js';
+import { collectSecretEnvValues, isPlaceholderSecret, loadEnvFile, parseEnvArg, redactSecrets } from './env.js';
 import {
   formatPhase2InvalidReason,
   loadPhase2SettingsFromEnv,
@@ -84,7 +86,6 @@ function isQuestionChannelType(type: number): boolean {
     isTextPostable(type) ||
     type === ChannelType.GuildForum ||
     type === ChannelType.PublicThread ||
-    type === ChannelType.PrivateThread ||
     type === ChannelType.AnnouncementThread
   );
 }
@@ -161,7 +162,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
   const readJson = options.readJson ?? ((p: string): unknown => JSON.parse(readFileSync(p, 'utf8')));
   const openRouterKey = env.OPENROUTER_API_KEY?.trim() ?? '';
   const openRouterModel = env.OPENROUTER_FREE_MODEL?.trim() ?? '';
-  const secrets = [token, openRouterKey];
+  const typesafeEnv = detectTypesafeEnvConfig(env);
+  const secrets = [token, openRouterKey, typesafeEnv.apiKey, ...collectSecretEnvValues(env)];
   let loadedConfig: AppConfig | undefined;
   let phase2Settings: EnabledPhase2Settings | undefined;
   const phase2Check = loadPhase2SettingsFromEnv(env, isValidSnowflake(guildId) ? guildId : '', readJson);
@@ -177,9 +179,34 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       id: 'phase2.config',
       status: 'ok',
       detail:
-        `Phase 2 enabled (guild=${phase2Settings.guildId}, questionChannels=${phase2Settings.questionChannelIds.length}, ` +
+        `Phase 2 v2 enabled (guild=${phase2Settings.guildId}, chatSearchChannels=${phase2Settings.chatSearch.channelIds.length}, ` +
+        `decision=${phase2Settings.chatSearch.decisionProvider}, shadowOnly=${phase2Settings.chatSearch.shadowOnly}, ` +
         `maintenanceRoles=${phase2Settings.maintenance.roleIds.length}, reviewThreshold=${phase2Settings.moderation.reviewThreshold})`,
     });
+    if (phase2Settings.chatSearch.decisionProvider === 'jev') {
+      checks.push(
+        typesafeEnv.apiKey
+          ? {
+              id: 'phase2.decision.jev',
+              status: 'ok',
+              detail: `Jev key detected via ${typesafeEnv.apiKeyVarName} (value hidden, model=${typesafeEnv.model})`,
+            }
+          : {
+              id: 'phase2.decision.jev',
+              status: 'warn',
+              detail: 'decisionProvider=jev but no TYPESAFE_* / JEV_API_KEY env var is set (non-mention search will stay silent)',
+            },
+      );
+    }
+    const rxEndpoint = env.RUSTXNG_ENDPOINT?.trim() || env.SEARXNG_ENDPOINT?.trim() || phase2Settings.chatSearch.rustxngEndpoint?.trim();
+    if (rxEndpoint) {
+      const rxOk = validateRustXngEndpoint(rxEndpoint);
+      checks.push(
+        rxOk.ok
+          ? { id: 'phase2.search.rustxng', status: 'ok', detail: `RustXNG endpoint configured (${rxOk.value})` }
+          : { id: 'phase2.search.rustxng', status: 'error', detail: rxOk.error },
+      );
+    }
   } else {
     checks.push({
       id: 'phase2.config',
@@ -291,18 +318,18 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
       verifyChannel('ticketCategoryId', loadedConfig.schedule.ticketCategoryId, 'category');
       verifyChannel('BOT_TEST_CHANNEL_ID', loadedConfig.testChannelId, 'text');
       if (phase2Settings) {
-        for (const qChId of phase2Settings.questionChannelIds) {
+        for (const qChId of phase2Settings.chatSearch.channelIds) {
           const found = byId.get(qChId);
           if (!found) {
-            checks.push({ id: `discord.channel.phase2Question.${qChId}`, status: 'error', detail: `Phase 2 question channel (${qChId}) not found in guild` });
+            checks.push({ id: `discord.channel.phase2ChatSearch.${qChId}`, status: 'error', detail: `Phase 2 chat search channel (${qChId}) not found in guild` });
           } else {
             const okType = isQuestionChannelType(found.type);
             checks.push({
-              id: `discord.channel.phase2Question.${qChId}`,
+              id: `discord.channel.phase2ChatSearch.${qChId}`,
               status: okType ? 'ok' : 'error',
               detail: okType
-                ? `Phase 2 question channel -> #${found.name} (${found.id})`
-                : `Phase 2 question channel (${found.id}) has unexpected channel type ${found.type}`,
+                ? `Phase 2 chat search channel -> #${found.name} (${found.id})`
+                : `Phase 2 chat search channel (${found.id}) has unexpected channel type ${found.type}`,
             });
           }
         }

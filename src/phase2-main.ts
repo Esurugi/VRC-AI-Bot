@@ -1,6 +1,6 @@
 import { pathToFileURL } from 'node:url';
 import { loadConfig } from './app/config.js';
-import { loadEnvFile, parseEnvArg, redactSecrets } from './app/env.js';
+import { collectSecretEnvValues, loadEnvFile, parseEnvArg, redactSecrets } from './app/env.js';
 import { start } from './app/lifecycle.js';
 import { createPhase2Runtime } from './app/phase2-runtime.js';
 
@@ -37,7 +37,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   } else {
     void mainPhase2().catch((error: unknown) => {
       const raw = error instanceof Error ? error.message : String(error);
-      const safe = redactSecrets(raw, [process.env.DISCORD_BOT_TOKEN, process.env.OPENROUTER_API_KEY]);
+      const safe = redactSecrets(raw, collectSecretEnvValues(process.env));
       console.error(`[Phase2] Startup failed: ${safe}`);
       console.error('[Phase2] Run "pnpm discord:doctor" to inspect configuration and Discord setup.');
       process.exitCode = 1;

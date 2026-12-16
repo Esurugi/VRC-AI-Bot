@@ -1,16 +1,18 @@
 {
   "mode": "phase2",
   "guildId": "222222222222222222",
-  "questionChannelIds": [
-    "222222222222222230"
-  ],
-  "classification": {
-    "ambiguity": "explain_then_switch"
-  },
-  "research": {
-    "maxPrimarySources": 3,
-    "maxRequestsPerQuestion": 5,
-    "progressIntervalMs": 30000
+  "chatSearch": {
+    "channelIds": [
+      "222222222222222230"
+    ],
+    "shadowOnly": true,
+    "decisionProvider": "jev",
+    "cooldownMs": 60000,
+    "deadlineMs": 4000,
+    "ftsMaxAgeMs": 604800000,
+    "nonMentionDailyCap": 30,
+    "jevMonthlyBudgetUsd": 1.0,
+    "rustxngEndpoint": "http://127.0.0.1:8888"
   },
   "maintenance": {
     "roleIds": [

@@ -1,9 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { z } from 'zod';
+import { validateRustXngEndpoint } from '../shared/url-validation.js';
 
 const id = z.string().regex(/^[1-9][0-9]{16,19}$/);
 const positive = z.number().int().positive();
 const ids = z.array(id).min(1).refine((values) => new Set(values).size === values.length);
+
+const rustxngEndpointSchema = z
+  .string()
+  .min(1)
+  .max(512)
+  .refine((v) => validateRustXngEndpoint(v).ok, { message: 'Invalid RustXNG endpoint' });
 
 const schema = z.discriminatedUnion('mode', [
   z.object({ mode: z.literal('off') }).strict(),
@@ -11,13 +18,17 @@ const schema = z.discriminatedUnion('mode', [
     .object({
       mode: z.literal('phase2'),
       guildId: id,
-      questionChannelIds: ids,
-      classification: z.object({ ambiguity: z.enum(['explain_then_switch', 'ask_once']) }).strict(),
-      research: z
+      chatSearch: z
         .object({
-          maxPrimarySources: positive.max(20),
-          maxRequestsPerQuestion: positive.max(20),
-          progressIntervalMs: positive.max(600_000),
+          channelIds: ids,
+          shadowOnly: z.boolean(),
+          decisionProvider: z.enum(['off', 'mock', 'jev', 'openrouter_free']),
+          cooldownMs: positive.max(3_600_000),
+          deadlineMs: positive.max(30_000),
+          ftsMaxAgeMs: positive.max(365 * 24 * 60 * 60 * 1000),
+          nonMentionDailyCap: z.number().int().min(0).max(50),
+          jevMonthlyBudgetUsd: z.number().min(0).max(20),
+          rustxngEndpoint: rustxngEndpointSchema.optional(),
         })
         .strict(),
       maintenance: z
@@ -52,27 +63,26 @@ export type Phase2SettingsCheck =
 const SAFE_TOP_FIELDS = [
   'mode',
   'guildId',
-  'questionChannelIds',
-  'classification',
-  'research',
+  'chatSearch',
   'maintenance',
   'moderation',
   'retry',
 ] as const;
 
-/** Do not log raw input, or register Phase 2 commands on an invalid result. */
+/** Do not log raw input, or enable Phase 2 on an invalid result. */
 export function parsePhase2Settings(raw: unknown, trustedGuildId: string): Phase2SettingsCheck {
   if (raw === undefined) return { status: 'off' };
   const parsed = schema.safeParse(raw);
   if (!parsed.success) {
-    // Unknown keys and validation messages may contain user-provided values.
     return {
       status: 'invalid',
       fields: [
         ...new Set(
           parsed.error.issues.map((issue) => {
             const top = issue.path[0];
-            return typeof top === 'string' && (SAFE_TOP_FIELDS as readonly string[]).includes(top) ? top : 'settings';
+            return typeof top === 'string' && (SAFE_TOP_FIELDS as readonly string[]).includes(top)
+              ? top
+              : 'settings';
           }),
         ),
       ],

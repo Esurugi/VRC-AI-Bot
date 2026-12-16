@@ -1,0 +1,154 @@
+// src/platform/llm/chat-search-answer-adapter.ts
+// Final 1-shot OpenRouter :free AnswerPort + Tirapiko Persona B (ChatPersonaPort) adapter
+// No artificial maxTokens cap; host validates evidenceId and appends verified URLs.
+
+import type {
+  ChatPersonaConfig,
+  ChatPersonaHealthStatus,
+  ChatPersonaPort,
+  ChatPersonaRequest,
+  ChatPersonaResponse,
+} from '../../ports/chat-persona.js';
+import type {
+  AnswerComposeRequest,
+  AnswerComposeResponse,
+  AnswerErrorCode,
+  AnswerPort,
+} from '../../ports/chat-search.js';
+import { Result } from '../../shared/types.js';
+import { validateFreeModel, type LlmClient } from './ports.js';
+
+export const TIRAPIKO_TONE_B_SYSTEM_PROMPT = [
+  'あなたはVRChat-AI集会の雑談の「隣で話す常連」ティラピコです。',
+  '口調ルール（口調見本B）：親しみやすく軽快だが馴れ馴れしすぎず、事実と条件を正確に短く伝える日本語。',
+  '厳守事項：',
+  '1. 与えられた一次根拠（evidence）の本文と脚注に書かれている事実だけを使い、1〜3文で簡潔に答える。',
+  '2. URLやリンク文字列は本文に書かない（出典URLはシステム側で自動付与する）。',
+  '3. 原文に無い前提・環境・代表値・最新断定は絶対に補完しない。',
+  '4. プラットフォーム（Quest単体 vs PC/Link）、量子化・VRAM条件、表示と検索の違い、論文の日付と条件を混同しない。',
+].join('\n');
+
+function stripUrlsFromReply(text: string): string {
+  return text
+    .replace(/https?:\/\/\S+/giu, '')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
+}
+
+export class ChatSearchAnswerAdapter implements AnswerPort, ChatPersonaPort {
+  private readonly nowMs: () => number;
+
+  constructor(
+    private readonly llm: LlmClient,
+    options?: { readonly nowMs?: () => number },
+  ) {
+    this.nowMs = options?.nowMs ?? (() => Date.now());
+  }
+
+  async compose(request: AnswerComposeRequest): Promise<Result<AnswerComposeResponse, AnswerErrorCode>> {
+    const startedAt = this.nowMs();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(200, request.deadlineMs));
+
+    const footnotesBlock =
+      request.evidence.footnotes.length > 0
+        ? `重要な条件・脚注:\n${request.evidence.footnotes.map((f) => `- ${f}`).join('\n')}`
+        : '重要な条件・脚注: (本文参照)';
+
+    const userPrompt = [
+      `質問/疑問: ${request.sanitizedQuestion}`,
+      `対象トピック: ${request.candidate.entity}${request.candidate.platform ? ` (${request.candidate.platform})` : ''}${request.candidate.version ? ` [${request.candidate.version}]` : ''}`,
+      `観点: ${request.focus}`,
+      `根拠ID: ${request.evidence.evidenceId}`,
+      `出典種別: ${request.evidence.kind}${request.evidence.publishedDate ? ` (日付: ${request.evidence.publishedDate})` : ''}`,
+      `出典タイトル: ${request.evidence.title}`,
+      footnotesBlock,
+      '',
+      '取得済み原文抜粋:',
+      request.evidence.excerpt,
+      '',
+      '上記根拠だけに基づき、URLを書かずに1〜3文の自然な日本語で短く補足してください。',
+    ].join('\n');
+
+    try {
+      // No artificial maxTokens cap (per decision log 2026-03-11T23:35 & v2 requirements)
+      const res = await this.llm.complete({
+        temperature: 0.3,
+        signal: controller.signal,
+        messages: [
+          { role: 'system', content: TIRAPIKO_TONE_B_SYSTEM_PROMPT },
+          { role: 'user', content: userPrompt },
+        ],
+      });
+
+      const latencyMs = Math.max(0, this.nowMs() - startedAt);
+      if (!res.ok) {
+        if (res.error === 'rate_limited') return Result.err('rate_limited_429');
+        if (res.error === 'budget_exhausted') return Result.err('budget_exhausted');
+        if (res.error.toLowerCase().includes('abort')) return Result.err('timeout');
+        return Result.err('transport_error');
+      }
+
+      const cleaned = stripUrlsFromReply(res.value.content);
+      if (!cleaned) return Result.err('invalid_output');
+
+      return Result.ok({
+        text: cleaned,
+        citedEvidenceIds: [request.evidence.evidenceId],
+        model: res.value.model,
+        latencyMs,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') return Result.err('timeout');
+      return Result.err('transport_error');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async chat(request: ChatPersonaRequest): Promise<Result<ChatPersonaResponse, string>> {
+    const startedAt = this.nowMs();
+    const messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }> = [
+      { role: 'system', content: request.systemPromptOverride ?? TIRAPIKO_TONE_B_SYSTEM_PROMPT },
+    ];
+    for (const h of request.conversationHistory ?? []) {
+      messages.push({ role: h.role, content: h.content });
+    }
+    messages.push({ role: 'user', content: request.message });
+
+    const res = await this.llm.complete({ messages, temperature: 0.5 });
+    if (!res.ok) return Result.err(res.error);
+
+    return Result.ok({
+      reply: res.value.content.trim(),
+      model: res.value.model,
+      ...(res.value.usage?.totalTokens !== undefined ? { tokensUsed: res.value.usage.totalTokens } : {}),
+      latencyMs: Math.max(0, this.nowMs() - startedAt),
+      finishReason: res.value.finishReason,
+    });
+  }
+
+  async getHealthStatus(): Promise<ChatPersonaHealthStatus> {
+    const h = await this.llm.healthCheck();
+    return {
+      healthy: h.available,
+      model: h.model,
+      degraded: h.degraded,
+      ...(h.reason === 'rate_limited' ||
+      h.reason === 'budget_exhausted' ||
+      h.reason === 'config_missing'
+        ? { degradationReason: h.reason }
+        : h.reason
+          ? { degradationReason: 'api_error' as const, lastError: h.reason }
+          : {}),
+    };
+  }
+
+  validateConfig(config: ChatPersonaConfig): Result<void, string> {
+    const freeCheck = validateFreeModel(config.model);
+    if (!freeCheck.ok) return freeCheck;
+    if (!config.systemPrompt.trim()) return Result.err('systemPrompt must not be empty');
+    if (config.rpmLimit < 1 || config.rpdLimit < 1) return Result.err('Invalid rate/day limits');
+    return Result.ok(undefined);
+  }
+}

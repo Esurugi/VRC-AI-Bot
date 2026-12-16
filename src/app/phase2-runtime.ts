@@ -13,26 +13,42 @@ import {
   type OpsLogger,
 } from '../platform/discord/ops-interaction-handler.js';
 import { createPhase2GovernanceUiHandler } from '../platform/discord/phase2-governance-ui.js';
+import { ChatSearchAnswerAdapter } from '../platform/llm/chat-search-answer-adapter.js';
 import { OpenRouterClient } from '../platform/llm/openrouter-client.js';
 import { validateFreeModel, type LlmClient } from '../platform/llm/ports.js';
 import { createSqliteRequestBudget } from '../platform/llm/request-budget.js';
 import { createPublicKnowledgeTransport } from '../platform/network/public-knowledge-transport.js';
+import { PublicEvidenceReader } from '../platform/search/evidence-reader.js';
+import {
+  SqliteChatPublishStore,
+  SqliteJevBudgetStore,
+} from '../platform/storage/repositories/sqlite-chat-publish-store.js';
 import { SqliteGovernanceStore } from '../platform/storage/repositories/sqlite-governance-store.js';
-import { SystemClock, type ChannelId, type Clock } from '../shared/types.js';
+import type {
+  AnswerPort,
+  ChatSearchTrace,
+  DecisionPort,
+  EvidenceReaderPort,
+  SearchProvider,
+} from '../ports/chat-search.js';
+import { Result, SystemClock, type ChannelId, type Clock } from '../shared/types.js';
 import type { AppConfig } from './config.js';
 import { createContainer } from './container.js';
 import { isPlaceholderSecret } from './env.js';
 import type { Runtime } from './lifecycle.js';
 import {
+  buildDecisionPort,
+  buildSearchProvider,
+  buildVisibleFtsPort,
+} from './phase2-chat-ports.js';
+import {
   createKnowledge,
   type KnowledgeService,
   type KnowledgeTransport,
 } from './phase2-knowledge.js';
-import type {
-  QuestionAnswer,
-  QuestionRequest,
-  QuestionRuntimeConfig,
-  QuestionSource,
+import {
+  createChatSearchController,
+  type ChatSearchRuntimeConfig,
 } from './phase2-questions.js';
 import {
   formatPhase2InvalidReason,
@@ -52,7 +68,12 @@ export interface CreatePhase2RuntimeOptions {
   readonly readJson?: (path: string) => unknown;
   readonly gateway?: DiscordGatewayImpl;
   readonly knowledgeTransport?: KnowledgeTransport;
+  readonly decisionPort?: DecisionPort;
+  readonly searchProvider?: SearchProvider;
+  readonly evidenceReader?: EvidenceReaderPort;
+  readonly answerPort?: AnswerPort;
   readonly fetchImpl?: typeof fetch;
+  readonly onChatSearchTrace?: (trace: ChatSearchTrace) => void;
   readonly logger?: Phase2RuntimeLogger;
 }
 
@@ -66,7 +87,6 @@ export interface ComposedPhase2Runtime {
   readonly llm?: LlmClient;
 }
 
-const RESEARCH_HINT_RE = /(?:調査|調べ|根拠|一次資料|論文|比較|深掘り|裏付け)/u;
 const SAVE_HINT_RE = /(?:覚えて|保存して|記録して|登録して|覚えといて)/u;
 
 function parseBoundedPositiveInt(
@@ -83,30 +103,6 @@ function parseBoundedPositiveInt(
     return fallback;
   }
   return n;
-}
-
-function extractKnowledgeQuery(text: string): string {
-  const stripped = text
-    .replace(/<@!?\d+>/gu, ' ')
-    .replace(/https?:\/\/\S+/giu, ' ')
-    .replace(
-      /(?:について|に関して)?(?:を)?(?:調査|調べ|教え|解説|説明|まとめ)(?:して|て)?(?:ください|下さい|ほしい|もらえますか|くれますか)?[？?。！!]*$/u,
-      '',
-    )
-    .replace(/[？?。！!]+$/gu, '')
-    .replace(/\s+/gu, ' ')
-    .trim();
-  return stripped.slice(0, 128);
-}
-
-function buildDegradedMessage(reason: string, knowledgeReply: string): string {
-  const prefix =
-    reason === 'budget_exhausted'
-      ? '本日の無料モデル利用枠に達したため、蓄積済みの公開知見のみでご案内します（運営機能は通常どおり稼働中です）。'
-      : reason === 'rate_limited'
-        ? '無料モデルの短時間上限に達したため、蓄積済みの公開知見のみでご案内します。少し待ってから再度お試しください。'
-        : '現在無料モデルを利用できないため、蓄積済みの公開知見のみでご案内します（運営機能は通常どおり稼働中です）。';
-  return knowledgeReply ? `${prefix}\n\n${knowledgeReply}` : prefix;
 }
 
 interface PermissionCheckableChannel {
@@ -137,7 +133,9 @@ export function resolveTrustedChannelScope(
   const target =
     ch.type === ChannelType.PublicThread || ch.type === ChannelType.AnnouncementThread
       ? (ch.parent ??
-          (ch.parentId ? (client.channels.cache.get(ch.parentId) as PermissionCheckableChannel | undefined) : undefined))
+          (ch.parentId
+            ? (client.channels.cache.get(ch.parentId) as PermissionCheckableChannel | undefined)
+            : undefined))
       : ch;
   if (!target || typeof target.permissionsFor !== 'function') return 'unknown';
 
@@ -146,216 +144,101 @@ export function resolveTrustedChannelScope(
   return perms.has(PermissionFlagsBits.ViewChannel) ? 'public' : 'limited';
 }
 
-function buildQuestionRuntime(
+const DEFINITE_CLIENT_SEND_FAILURE_RE =
+  /(?:Channel not found|Missing Permissions|Missing Access|Unknown Channel|Unknown Message|Cannot send an empty message|HTTP 40[0134]\b)/i;
+
+function buildChatSearchRuntime(
   settings: EnabledPhase2Settings,
   gateway: DiscordGateway,
   knowledge: KnowledgeService,
   governance: GovernanceService,
-  llm: LlmClient | undefined,
+  reservations: SqliteChatPublishStore,
+  decision: DecisionPort,
+  search: SearchProvider,
+  reader: EvidenceReaderPort,
+  answer: AnswerPort,
   clock: Clock,
-): QuestionRuntimeConfig {
-  const recalledSourcesByMessage = new Map<string, QuestionSource[]>();
-  const llmCallsByMessage = new Map<string, number>();
-
-  const consumeQuestionLlmBudget = (messageId: string): boolean => {
-    const used = llmCallsByMessage.get(messageId) ?? 0;
-    if (used >= settings.research.maxRequestsPerQuestion) return false;
-    if (!llmCallsByMessage.has(messageId) && llmCallsByMessage.size >= 512) {
-      const oldest = llmCallsByMessage.keys().next().value;
-      if (oldest !== undefined) llmCallsByMessage.delete(oldest);
-    }
-    llmCallsByMessage.set(messageId, used + 1);
-    return true;
-  };
-
-  const querySources = async (req: QuestionRequest): Promise<QuestionSource[]> => {
-    const cached = recalledSourcesByMessage.get(`${req.messageId}:${req.generation}`);
-    if (cached) {
-      recalledSourcesByMessage.delete(`${req.messageId}:${req.generation}`);
-      return cached;
-    }
-    const query = extractKnowledgeQuery(req.question);
-    if (!query) return [];
-    const recalled = await knowledge.recall({
-      guildId: req.guildId,
-      channelId: req.channelId,
-      userId: req.userId,
-      query,
-      mode: 'research',
-      destination: 'public',
-      allowedChannels: [],
-      limit: settings.research.maxPrimarySources,
-    });
-    return recalled.externalEvidence.map((item, idx) => ({
-      id: `k${idx + 1}`,
-      url: item.sourceUrl,
-      kind: 'practice' as const,
-      body: item.text,
-    }));
-  };
-
-  const answerWithMode = async (mode: 'explain' | 'research', req: QuestionRequest): Promise<QuestionAnswer> => {
-    // 1. Governance bypass/violation screening on verified Discord metadata (never escalates from text)
-    const govCheck = await governance.post(
-      { guildId: req.guildId, userId: req.userId, roles: [], verified: true },
-      { eventId: req.messageId, text: req.question },
-    );
-    if (!govCheck.allowed && !govCheck.duplicate) {
-      return { body: govCheck.message };
-    }
-    if (govCheck.duplicate && govCheck.caseId) {
-      return { body: '承認を省略する操作はできません。' };
-    }
-
-    // 2. Explicit natural-language knowledge save with effective channel scope
-    if (SAVE_HINT_RE.test(req.question) && /https:\/\//i.test(req.question)) {
-      const trustedScope = resolveTrustedChannelScope(gateway, req.guildId, req.channelId);
-      if (trustedScope === 'unknown') {
-        return { body: 'このチャンネルの公開区分を確認できなかったため、保存を見送りました。' };
-      }
-      const saved = await knowledge.save({
-        guildId: req.guildId,
-        channelId: req.channelId,
-        userId: req.userId,
-        text: req.question,
-        scope: trustedScope,
-      });
-      if (saved.status === 'saved') {
-        return {
-          body:
-            trustedScope === 'public'
-              ? '公開資料の本文を取得・検証して知見へ保存しました。'
-              : 'このチャンネル限定の資料として保存しました（公開チャンネルへは引用されません）。',
-        };
-      }
-      return { body: '公開資料の取得または検証に失敗したため、保存を見送りました。' };
-    }
-
-    // 3. Recall public knowledge only (never pass limited/private content to LLM or public replies)
-    const query = extractKnowledgeQuery(req.question);
-    if (mode === 'research') {
-      await req.progress('サーバー内の公開知見を確認しています');
-    }
-    const recalled = query
-      ? await knowledge.recall({
-          guildId: req.guildId,
-          channelId: req.channelId,
-          userId: req.userId,
-          query,
-          mode: mode === 'research' ? 'research' : 'named',
-          destination: 'public',
-          allowedChannels: [],
-          limit: settings.research.maxPrimarySources,
-        })
-      : { total: 0, sources: [], reply: '', externalEvidence: [] };
-
-    const researchSources: QuestionSource[] = recalled.externalEvidence.map((item, idx) => ({
-      id: `k${idx + 1}`,
-      url: item.sourceUrl,
-      kind: 'practice' as const,
-      body: item.text,
-    }));
-    const researchClaims =
-      mode === 'research'
-        ? researchSources
-            .map((src) => ({
-              text: (src.body ?? '').replace(/[\r\n]+/gu, ' ').trim().slice(0, 120),
-              source: src.id,
-            }))
-            .filter((c) => c.text.length > 0)
-        : [];
-    if (researchClaims.length > 0) {
-      if (recalledSourcesByMessage.size >= 128) {
-        const oldest = recalledSourcesByMessage.keys().next().value;
-        if (oldest !== undefined) recalledSourcesByMessage.delete(oldest);
-      }
-      recalledSourcesByMessage.set(`${req.messageId}:${req.generation}`, researchSources);
-    }
-
-    if (!llm) {
-      return {
-        body: buildDegradedMessage('config_missing', mode === 'research' ? '' : recalled.reply),
-        ...(researchClaims.length > 0 ? { claims: researchClaims } : {}),
-      };
-    }
-
-    // Enforce cumulative per-question LLM request ceiling across /workflow-switch generations
-    if (!consumeQuestionLlmBudget(req.messageId)) {
-      return {
-        body: buildDegradedMessage('budget_exhausted', mode === 'research' ? '' : recalled.reply),
-        ...(researchClaims.length > 0 ? { claims: researchClaims } : {}),
-      };
-    }
-
-    const systemPrompt =
-      mode === 'research'
-        ? 'あなたは VRChat-AI集会 の調査補助担当です。与えられた公開知見の範囲で、確認済みの事実と未確認事項を区別して日本語で簡潔に回答してください。'
-        : 'あなたは VRChat-AI集会 の質問解説担当です。初心者にもわかる自然な日本語で簡潔に回答してください。';
-    const userPrompt = recalled.reply
-      ? `質問:\n${req.question}\n\nサーバー内の公開知見:\n${recalled.reply}`
-      : `質問:\n${req.question}`;
-
-    const completion = await llm.complete({
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userPrompt },
-      ],
-      temperature: mode === 'research' ? 0.3 : 0.6,
-      maxTokens: 900,
-    });
-    if (!completion.ok) {
-      return {
-        body: buildDegradedMessage(completion.error, mode === 'research' ? '' : recalled.reply),
-        ...(researchClaims.length > 0 ? { claims: researchClaims } : {}),
-      };
-    }
-    return {
-      body: completion.value.content.trim() || buildDegradedMessage('empty', recalled.reply),
-      ...(researchClaims.length > 0 ? { claims: researchClaims } : {}),
-    };
-  };
-
+  onTrace?: (trace: ChatSearchTrace) => void,
+): ChatSearchRuntimeConfig {
   return {
-    channelIds: settings.questionChannelIds,
+    channelIds: settings.chatSearch.channelIds,
+    shadowOnly: settings.chatSearch.shadowOnly,
+    cooldownMs: settings.chatSearch.cooldownMs,
+    deadlineMs: settings.chatSearch.deadlineMs,
+    ftsMaxAgeMs: settings.chatSearch.ftsMaxAgeMs,
+    nonMentionDailyCap: settings.chatSearch.nonMentionDailyCap,
     now: () => clock.now().getTime(),
-    progressIntervalMs: settings.research.progressIntervalMs,
-    classify: async (question: string) => {
-      if (RESEARCH_HINT_RE.test(question)) return 'research';
-      if (
-        !llm ||
-        settings.classification.ambiguity === 'explain_then_switch' ||
-        settings.research.maxRequestsPerQuestion < 2
-      ) {
-        return 'explain';
+    resolveVisibility: (gId, chId) => resolveTrustedChannelScope(gateway, gId, chId),
+    decision,
+    fts: buildVisibleFtsPort(knowledge),
+    search,
+    reader,
+    answer,
+    reservations,
+    beforeMentionSearch: async ({ guildId, channelId, userId, messageId, content, visibility }) => {
+      if (visibility !== 'public' && visibility !== 'limited') {
+        return { handled: true };
       }
-      const result = await llm.complete({
-        messages: [
-          {
-            role: 'system',
-            content: '質問を explain または research の1単語だけで分類してください。',
-          },
-          { role: 'user', content: question },
-        ],
-        temperature: 0,
-        maxTokens: 8,
-      });
-      if (result.ok && result.value.content.trim().toLowerCase().includes('research')) {
-        return 'research';
+      const govCheck = await governance.post(
+        { guildId, userId, roles: [], verified: true },
+        { eventId: messageId, text: content },
+      );
+      if (!govCheck.allowed && !govCheck.duplicate) {
+        return { handled: true, reply: govCheck.message };
       }
-      return 'explain';
+      if (govCheck.duplicate && govCheck.caseId) {
+        return { handled: true, reply: '承認を省略する操作はできません。' };
+      }
+
+      if (SAVE_HINT_RE.test(content) && /https:\/\//i.test(content)) {
+        const trustedScope = resolveTrustedChannelScope(gateway, guildId, channelId);
+        if (trustedScope === 'unknown') {
+          return {
+            handled: true,
+            reply: 'このチャンネルの公開区分を確認できなかったため、保存を見送りました。',
+          };
+        }
+        const saved = await knowledge.save({
+          guildId,
+          channelId,
+          userId,
+          text: content,
+          scope: trustedScope,
+        });
+        if (saved.status === 'saved') {
+          return {
+            handled: true,
+            reply:
+              trustedScope === 'public'
+                ? '公開資料の本文を取得・検証して知見へ保存しました。'
+                : 'このチャンネル限定の資料として保存しました（公開チャンネルへは引用されません）。',
+          };
+        }
+        return { handled: true, reply: '公開資料の取得または検証に失敗したため、保存を見送りました。' };
+      }
+
+      return { handled: false };
     },
-    explain: (req) => answerWithMode('explain', req),
-    research: (req) => answerWithMode('research', req),
-    sources: querySources,
-    send: async (packet) => {
-      const sent = await gateway.sendSafeChannelMessage(packet.channelId as ChannelId, packet.content, {
-        parse: [],
-        repliedUser: false,
-        roles: [],
-        users: [],
-      });
-      if (!sent.ok) throw new Error(sent.error);
+    send: async (payload) => {
+      const sent = await gateway.sendSafeChannelMessage(
+        payload.channelId as ChannelId,
+        payload.content,
+        {
+          parse: [...payload.allowedMentions.parse] as Array<'users' | 'roles' | 'everyone'>,
+          repliedUser: payload.allowedMentions.repliedUser,
+          roles: [...payload.allowedMentions.roles],
+          users: [...payload.allowedMentions.users],
+        },
+        payload.replyToMessageId,
+      );
+      if (sent.ok) return { status: 'sent', messageId: sent.value };
+      // Fail-closed: treat all non-definite client rejections as uncertain to prohibit duplicate auto-retries
+      if (DEFINITE_CLIENT_SEND_FAILURE_RE.test(sent.error)) {
+        return { status: 'failed', reason: sent.error };
+      }
+      return { status: 'uncertain', reason: sent.error };
     },
+    ...(onTrace ? { onTrace } : {}),
   };
 }
 
@@ -402,6 +285,8 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       options.knowledgeTransport ??
       createPublicKnowledgeTransport({ timeoutMs: phase2Settings.retry.timeoutMs, clock });
     const knowledge = createKnowledge(services.db, transport);
+    const reservations = new SqliteChatPublishStore(services.db);
+    const jevBudgetStore = new SqliteJevBudgetStore(services.db);
 
     const governanceStore = new SqliteGovernanceStore(services.db);
     const governance = createGovernance({
@@ -449,6 +334,19 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       logger.info('[Phase2] OPENROUTER_API_KEY not set; running with ops core + local knowledge only');
     }
 
+    const decision =
+      options.decisionPort ??
+      buildDecisionPort(phase2Settings, env, llm, clock, options.fetchImpl, logger, jevBudgetStore);
+    const search =
+      options.searchProvider ??
+      buildSearchProvider(phase2Settings, env, clock, options.fetchImpl, logger);
+    const reader = options.evidenceReader ?? new PublicEvidenceReader(transport);
+    const answer: AnswerPort =
+      options.answerPort ??
+      (llm
+        ? new ChatSearchAnswerAdapter(llm, { nowMs: () => clock.now().getTime() })
+        : { compose: async () => Result.err('disabled') });
+
     const phase2Ui = createPhase2GovernanceUiHandler({
       guildId,
       maintenanceRoleIds: phase2Settings.maintenance.roleIds,
@@ -457,7 +355,21 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       clock,
     });
 
-    const questions = buildQuestionRuntime(phase2Settings, gateway, knowledge, governance, llm, clock);
+    const chatSearch = buildChatSearchRuntime(
+      phase2Settings,
+      gateway,
+      knowledge,
+      governance,
+      reservations,
+      decision,
+      search,
+      reader,
+      answer,
+      clock,
+      options.onChatSearchTrace,
+    );
+    const chatSearchController = createChatSearchController(chatSearch, guildId, config.applicationId);
+
     const runtime: Runtime = {
       gateway,
       applicationId: config.applicationId,
@@ -465,7 +377,7 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       handle: createHandler(config.schedule, gateway, services, config.testChannelId, clock, logger, phase2Ui),
       tick: () => services.publication.tick(),
       close: services.close,
-      questions,
+      chatSearchController,
     };
 
     return {

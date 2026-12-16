@@ -10,6 +10,8 @@ export interface LlmRequest {
   temperature?: number;
   maxTokens?: number;
   model?: string;
+  responseFormat?: { readonly type: 'json_object' };
+  signal?: AbortSignal;
 }
 
 export interface LlmResponse {

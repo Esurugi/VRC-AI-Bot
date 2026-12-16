@@ -55,6 +55,9 @@ test('ops runs without platform or LLM imports; entry graph is acyclic', () => {
     visited.add(file);
   }
   walk('main.ts');
-  for (const file of visited) assert.doesNotMatch(file, /^platform\/llm\//);
+  for (const file of visited) {
+    assert.doesNotMatch(file, /^platform\/(llm|search|decision)\//, 'Phase 1 main.ts must not reach ' + file);
+    assert.doesNotMatch(file, /^core\/qa\//, 'Phase 1 main.ts must not reach ' + file);
+  }
   for (const file of edges.keys()) walk(file);
 });

@@ -5,11 +5,11 @@ Discord bot for **VRChat-AI集会** (VRChat AI Community) — weekly meetup auto
 ## Current Scope (Phase 1 + Phase 2 Implemented)
 
 - ✅ Strict TypeScript (`strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`) with AST boundary tests and 500-line/file source budget enforcement
-- ✅ SQLite migrations (`migrations/001_initial_v2.sql` 〜 `007_phase2_governance.sql`) with SHA-256 checksum validation
+- ✅ SQLite migrations (`migrations/001_initial_v2.sql` 〜 `008_chat_search_publish.sql`) with SHA-256 checksum validation
 - ✅ Shared kernel: `Result<T,E>`, `Clock`, branded IDs, JST time utilities
 - ✅ Operations Core (LLM-independent): `/open` & `/ops` slash commands, Japanese Ephemeral menus, LT ticket UX, weekly announcement automation, VRC calendar preparation, 1-command Discord opening notice, public export boundary
 - ✅ Phase 2 Knowledge (`src/app/phase2-knowledge.ts`, `migrations/006_phase2_knowledge.sql`, `src/platform/network/public-knowledge-transport.ts`): verified HTTPS public retrieval with socket IP pinning & full IPv4/IPv6 SSRF protection, SQLite FTS5 trigram indexing, guild/effective-permission visibility isolation before `LIMIT`
-- ✅ Phase 2 Q&A Runtime (`src/app/phase2-questions.ts`, `src/app/lifecycle.ts`): opt-in message routing (including forum post threads), `/workflow-switch` generation fencing, citation numbering with contrary/unverified separation, lossless safe chunking
+- ✅ Phase 2 v2 Non-Mention Fast Chat Search (`src/core/qa/*`, `src/platform/decision/*`, `src/platform/search/*`, `src/app/phase2-questions.ts`, `migrations/008_chat_search_publish.sql`): unified 1-hop fast search (non-mention distance B + mention fallback), RustXNG (`SearchProvider` MVP) + TypeSafe Jev (`TYPESAFE_*`) / OpenRouter `:free` DecisionPort, SSRF-hardened `PublicEvidenceReader`, Pre-Publish Freshness Check & atomic SQLite reservation/cooldown/daily-cap/monthly-budget, Tirapiko Tone B final answer generation (no artificial `maxTokens` cap). Legacy `/workflow-switch` and dedicated research mode removed.
 - ✅ Phase 2 Governance (`src/core/governance/governance.ts`, `migrations/007_phase2_governance.sql`, `src/platform/storage/repositories/sqlite-governance-store.ts`, `src/platform/discord/phase2-governance-ui.ts`): SQLite-persistent private draft registration/approvals, staged violation tracking (`governance.post`), Ephemeral Japanese review/undo UI (no shell/git/PR/unapproved outbound capabilities)
 - ✅ Phase 2 Budget & Retry Ledger (`migrations/004_llm_request_reservations.sql`, `migrations/005_retry_ledger.sql`, `src/platform/llm/request-budget.ts`, `src/platform/retry-ledger.ts`): shared SQLite atomic OpenRouter `:free` reservation budget wired into Phase 2 runtime, plus durable retry ledger primitive for ambiguous delivery protection
 - ✅ Unified Phase 2 settings parser (`src/platform/phase2-settings.ts`): single zod validation across startup, `discord:doctor`, and `discord:register-commands` (unset = Phase 1 default compatibility)
@@ -32,7 +32,9 @@ src/
 ├── platform/              # External system adapters (never imports app/ or main.ts)
 │   ├── phase2-settings.ts # Single zod parser for Phase 2 opt-in settings
 │   ├── retry-ledger.ts    # Durable SQLite retry ledger (migration 005)
-│   ├── storage/           # better-sqlite3, migrations (001-007), repositories (ops, publication, governance)
+│   ├── storage/           # better-sqlite3, migrations (001-008), repositories (ops, publication, governance, chat-publish)
+│   ├── decision/          # DecisionPort adapters (Jev /v1/systemone, OpenRouter :free test adapter)
+│   ├── search/            # SearchProvider MVP (RustXNG) & SSRF-hardened PublicEvidenceReader
 │   ├── network/           # SSRF-hardened public HTTPS knowledge transport
 │   ├── discord/           # Discord.js gateway, ops & Phase 2 Ephemeral UI, command registry, safe splitter
 │   └── llm/               # OpenRouter :free client, shared SQLite atomic request budget (unreachable from main.ts)
@@ -77,8 +79,7 @@ pnpm discord:invite -- --env .env.test
 pnpm discord:doctor -- --env .env.test
 
 # Register / clear guild-scoped slash commands (never global)
-# Without BOT_PHASE2_CONFIG_PATH: /open, /ops
-# With valid BOT_PHASE2_CONFIG_PATH: /open, /ops, /workflow-switch
+# Both Phase 1 and Phase 2 v2 register strictly /open and /ops (no /workflow-switch)
 pnpm discord:register-commands -- --dry-run --env .env.test
 pnpm discord:register-commands -- --env .env.test
 pnpm discord:clear-commands -- --env .env.test
@@ -131,7 +132,7 @@ docker compose -f compose.yaml up -d
 ## Documentation
 
 - [`docs/requirements.md`](docs/requirements.md) — Product requirements (USDM)
-- [`docs/architecture.md`](docs/architecture.md) — System architecture, boundaries, and migrations `001`–`007`
+- [`docs/architecture.md`](docs/architecture.md) — System architecture, boundaries, and migrations `001`–`008`
 - [`docs/local-discord-testing.md`](docs/local-discord-testing.md) — Isolated Discord guild testing guide & checklist (Phase 1 & Phase 2)
 
 ## License

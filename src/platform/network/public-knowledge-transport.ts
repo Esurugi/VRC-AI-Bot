@@ -12,7 +12,7 @@ export type PublicPage =
 
 export interface PublicKnowledgeTransport {
   inspect(url: string, stage: 'target' | 'connect'): Promise<PublicVerdict>;
-  fetch(url: string): Promise<PublicPage>;
+  fetch(url: string, options?: { readonly timeoutMs?: number }): Promise<PublicPage>;
 }
 
 export interface PinnedPeer {
@@ -348,15 +348,18 @@ export function createPublicKnowledgeTransport(
     return check.verdict;
   }
 
-  async function fetchPage(rawUrl: string): Promise<PublicPage> {
+  async function fetchPage(rawUrl: string, fetchOptions?: { readonly timeoutMs?: number }): Promise<PublicPage> {
     const prePinned = pinnedPeers.get(rawUrl);
     pinnedPeers.delete(rawUrl);
     const check = await resolveAndCheck(rawUrl);
     if (check.verdict !== 'allow' || !check.parsed || !check.peer) return { kind: 'failed' };
-    // Use freshly validated peer; if connect-stage peer was pinned and still public, keep pinned peer.
     const peer = prePinned && isPublicIpAddress(prePinned.address) ? prePinned : check.peer;
+    const effectiveTimeoutMs =
+      fetchOptions?.timeoutMs !== undefined && Number.isFinite(fetchOptions.timeoutMs) && fetchOptions.timeoutMs > 0
+        ? Math.min(timeoutMs, Math.floor(fetchOptions.timeoutMs))
+        : timeoutMs;
     try {
-      const dialed = await dialImpl(check.parsed, peer, timeoutMs, maxBytes);
+      const dialed = await dialImpl(check.parsed, peer, effectiveTimeoutMs, maxBytes);
       if (!dialed) return { kind: 'failed' };
       if (dialed.status >= 300 && dialed.status < 400) {
         return dialed.location ? { kind: 'redirect', next: dialed.location } : { kind: 'failed' };

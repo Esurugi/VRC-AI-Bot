@@ -45,13 +45,14 @@ interface SourceRow {
   title: string;
   body: string;
   scope: string;
+  fetched_at: string;
 }
 
 export interface KnowledgeRecallResult {
   total: number;
   sources: string[];
   reply: string;
-  externalEvidence: Array<{ sourceUrl: string; text: string }>;
+  externalEvidence: Array<{ sourceUrl: string; text: string; title?: string; fetchedAt?: string }>;
 }
 
 export interface KnowledgeService {
@@ -173,7 +174,7 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     const params = long ? ['"' + q.replaceAll('"', '""') + '"'] : [q, q];
     const rows = db
       .prepare(
-        'SELECT d.source_url,d.title,d.body,d.scope,count(*) OVER () AS total FROM knowledge_documents d' +
+        'SELECT d.source_url,d.title,d.body,d.scope,d.fetched_at,count(*) OVER () AS total FROM knowledge_documents d' +
           join +
           "WHERE d.guild_id=? AND (d.scope='public' OR (d.scope='limited' AND ?=1 AND d.channel_id=?)) AND " +
           match +
@@ -193,7 +194,12 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
       result.sources.push(row.source_url);
       lines.push(row.title + '：' + text + '\n' + row.source_url);
       if (row.scope === 'public' && x.mode === 'research') {
-        result.externalEvidence.push({ sourceUrl: row.source_url, text });
+        result.externalEvidence.push({
+          sourceUrl: row.source_url,
+          text,
+          title: row.title,
+          fetchedAt: row.fetched_at,
+        });
       }
     }
     result.reply = lines.join('\n\n');
