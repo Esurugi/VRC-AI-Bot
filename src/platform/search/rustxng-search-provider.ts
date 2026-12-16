@@ -101,7 +101,7 @@ function isRelevantHit(
         && /quantiz|quantis|compress|low[\s-]*bit/u.test(haystack);
     }
     if (topicKey === 'vrchat:economy:ai-tag-disclosure') {
-      return sites.some(site => matchesSite(url, site)) && /\bai[\s-]+content[\s-]+disclos/u.test(haystack);
+      return sites.some(site => matchesSite(url, site)) && /\bai[\s-]+(?:content|usage)[\s-]+disclos/u.test(haystack);
     }
     if (sites.some(site => matchesSite(url, site))) return true;
     if (matchesHost(host, 'developer.mozilla.org') && !sites.some(site => site.host === 'developer.mozilla.org')) {
@@ -121,9 +121,21 @@ function rankSearchHit(hit: SearchHit, sites: readonly SiteHint[], topicKey: str
     const host = url.hostname;
     if (sites.some(site => matchesSite(url, site))) score += 100;
     if (topicKey === 'llamacpp:quantization:q4_k_m' && /\/blob\/[^/]+\/src\/llama-quant\.cpp$/u.test(url.pathname)) score += 200;
+    if (topicKey === 'llamacpp:quantization:q4_k_m' && /\/blob\/[^/]+\/tools\/quantize\/README\.md$/u.test(url.pathname)) score += 120;
+    if (topicKey.startsWith('vrchat:avatar-performance:physbones-show-avatar')) {
+      const p = url.pathname.toLowerCase();
+      if (matchesHost(host, 'creators.vrchat.com') && p.includes('avatar-performance-ranking-system')) score += 150;
+      else if (matchesHost(host, 'creators.vrchat.com') && p.includes('quest-content-limitations')) score += 100;
+    }
+    if (topicKey === 'vrchat:economy:ai-tag-disclosure') {
+      const p = url.pathname.toLowerCase();
+      if (matchesHost(host, 'creators.vrchat.com') && /ai-(?:content|usage)-disclosure/.test(p)) score += 150;
+    }
     if (topicKey === 'llm:research:kv-cache-compression' && url.pathname.startsWith('/abs/')) score += 20;
     if (
       matchesHost(host, 'creators.vrchat.com') ||
+      matchesHost(host, 'docs.vrchat.com') ||
+      matchesHost(host, 'help.vrchat.com') ||
       matchesHost(host, 'arxiv.org') ||
       matchesHost(host, 'github.com')
     ) {
@@ -149,9 +161,13 @@ export class RustXngSearchProvider implements SearchProvider {
   constructor(config: RustXngSearchProviderConfig) {
     const valid = validateRustXngEndpoint(config.endpoint);
     if (!valid.ok) throw new Error(valid.error);
+    const engines = (config.engines ?? []).map((e) => e.trim()).filter(Boolean);
+    if (engines.some((e) => /google/i.test(e))) {
+      throw new Error('Google search engines are prohibited in RustXngSearchProvider');
+    }
     this.endpoint = valid.value;
     this.language = config.language?.trim() || 'all';
-    this.engines = config.engines ?? [];
+    this.engines = engines;
     this.strict = config.strict ?? true;
     this.fetchImpl = config.fetchImpl ?? fetch;
     this.nowMs = config.nowMs ?? (() => Date.now());

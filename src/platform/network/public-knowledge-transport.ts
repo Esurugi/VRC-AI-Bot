@@ -41,7 +41,7 @@ export interface PublicKnowledgeTransportOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
-const DEFAULT_MAX_BYTES = 524_288;
+const DEFAULT_MAX_BYTES = 1_572_864;
 
 function normalizeHostname(rawHost: string): string {
   let host = rawHost.trim().toLowerCase();
@@ -176,15 +176,23 @@ function extractTitleAndText(raw: string, contentType: string): { title: string;
     return undefined;
   }
   const titleMatch = raw.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
-  const cleaned = raw
-    .replace(/<(script|style|noscript)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const focusedHtml =
+    raw.match(/<article[^>]*>([\s\S]*?)<\/article>/i)?.[1] ??
+    raw.match(/<main[^>]*>([\s\S]*?)<\/main>/i)?.[1] ??
+    raw;
+  const stripHtml = (src: string) =>
+    src
+      .replace(/<(script|style|noscript|nav|header|footer)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/&amp;/gi, '&')
+      .replace(/&lt;/gi, '<')
+      .replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"')
+      .replace(/&#x27;|&#39;/gi, "'")
+      .replace(/\s+/g, ' ')
+      .trim();
+  const cleaned = stripHtml(focusedHtml) || stripHtml(raw);
   if (!cleaned) return undefined;
   const title = (titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || cleaned.slice(0, 80)).slice(0, 200);
   return { title, body: cleaned };
@@ -219,7 +227,7 @@ function dialPinnedHttps(
         headers: {
           Host: hostHeader,
           Accept: 'text/html, text/plain, text/markdown;q=0.9',
-          'User-Agent': 'VRC-AI-Bot-PublicKnowledge/2.0',
+          'User-Agent': 'VRC-AI-Bot-PublicKnowledge/2.0 (+https://github.com/Esurugi/VRC-AI-Bot)',
           Connection: 'close',
         },
         lookup: (_h, opts, cb) => {

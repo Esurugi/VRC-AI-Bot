@@ -26,10 +26,13 @@ export const TIRAPIKO_TONE_B_SYSTEM_PROMPT = [
   '2. URLやリンク文字列は本文に書かない（出典URLはシステム側で自動付与する）。',
   '3. 原文に無い前提・環境・代表値・最新断定は絶対に補完しない。',
   '4. プラットフォーム（Quest単体 vs PC/Link）、量子化・VRAM条件、表示と検索の違い、論文の日付と条件を混同しない。',
+  '5. 根拠原文（論文・公式文書・ソースコード等）が英語であっても、回答本文は必ず自然な日本語で書くこと（英語の文章のまま返さない。固有名詞・技術用語・バージョン名のみ原語のまま使ってよい）。',
+  '6. 思考過程や内部タグ（<think>等）は出力せず、そのままDiscordに投稿できる日本語補足本文だけを返す。',
 ].join('\n');
 
 function stripUrlsFromReply(text: string): string {
   return text
+    .replace(/<think>[\s\S]*?<\/think>/giu, '')
     .replace(/https?:\/\/\S+/giu, '')
     .replace(/\n{3,}/gu, '\n\n')
     .trim();
@@ -65,7 +68,7 @@ export class ChatSearchAnswerAdapter implements AnswerPort, ChatPersonaPort {
       '取得済み原文抜粋:',
       request.evidence.excerpt,
       '',
-      '上記根拠だけに基づき、URLを書かずに1〜3文の自然な日本語で短く補足してください。',
+      '上記根拠だけに基づき、原文が英語でも必ず自然な日本語（ティラピコ口調B）で、URLを書かずに1〜3文で短く補足してください。',
     ].join('\n');
 
     try {

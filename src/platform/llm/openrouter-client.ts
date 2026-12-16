@@ -14,6 +14,7 @@ import {
 
 interface OpenRouterResponse {
   id: string;
+  provider?: string;
   choices: Array<{
     message: { role: string; content: string };
     finish_reason: string;
@@ -23,6 +24,10 @@ interface OpenRouterResponse {
     prompt_tokens: number;
     completion_tokens: number;
     total_tokens: number;
+    cost?: number;
+    completion_tokens_details?: {
+      reasoning_tokens?: number;
+    };
   };
   model: string;
   error?: {
@@ -37,16 +42,25 @@ export class OpenRouterClient implements LlmClient {
   private available = true;
   private lastError: string | undefined = undefined;
   private lastSuccessAt: string | undefined = undefined;
+  private spentCostUsd = 0;
 
   private readonly budget: RequestBudget;
 
   constructor(config: OpenRouterClientConfig, budget?: RequestBudget) {
-    const validation = validateFreeModel(config.model);
-    if (!validation.ok) {
-      throw new Error(validation.error);
+    if (!config.allowPaidModel) {
+      const validation = validateFreeModel(config.model);
+      if (!validation.ok) {
+        throw new Error(validation.error);
+      }
+    } else if (!config.model.trim() || /\s/u.test(config.model.trim())) {
+      throw new Error('Model ID must be a non-empty identifier without whitespace');
     }
     this.config = config;
     this.budget = budget ?? createLocalRequestBudget(config);
+  }
+
+  getEstimatedSpentUsd(): number {
+    return this.spentCostUsd;
   }
 
   async complete(request: LlmRequest): Promise<Result<LlmResponse, string>> {
@@ -57,9 +71,16 @@ export class OpenRouterClient implements LlmClient {
 
     const startTime = Date.now();
     const model = request.model ?? this.config.model;
-    const modelValidation = validateFreeModel(model);
-    if (!modelValidation.ok) {
-      return Result.err(modelValidation.error);
+    if (!this.config.allowPaidModel) {
+      const modelValidation = validateFreeModel(model);
+      if (!modelValidation.ok) {
+        return Result.err(modelValidation.error);
+      }
+    }
+    if (this.config.maxCostUsd !== undefined && this.spentCostUsd >= this.config.maxCostUsd) {
+      this.available = false;
+      this.lastError = 'budget_exhausted';
+      return Result.err('budget_exhausted');
     }
 
     try {
@@ -81,6 +102,21 @@ export class OpenRouterClient implements LlmClient {
       }
       if (request.responseFormat) {
         payload.response_format = request.responseFormat;
+      }
+      const prov = request.provider ?? this.config.provider;
+      if (prov && (prov.order?.length || prov.allowFallbacks !== undefined)) {
+        payload.provider = {
+          ...(prov.order?.length ? { order: [...prov.order] } : {}),
+          ...(prov.allowFallbacks !== undefined ? { allow_fallbacks: prov.allowFallbacks } : {}),
+        };
+      }
+      const reasoning = request.reasoning ?? this.config.reasoning;
+      if (reasoning) {
+        payload.reasoning = {
+          ...(reasoning.enabled !== undefined ? { enabled: reasoning.enabled } : {}),
+          ...(reasoning.effort !== undefined ? { effort: reasoning.effort } : {}),
+          ...(reasoning.exclude !== undefined ? { exclude: reasoning.exclude } : {}),
+        };
       }
       const response = await fetchFn('https://openrouter.ai/api/v1/chat/completions', {
         method: 'POST',
@@ -120,13 +156,28 @@ export class OpenRouterClient implements LlmClient {
       this.lastSuccessAt = new Date().toISOString();
       this.lastError = undefined as string | undefined;
 
+      const reportedCost =
+        typeof data.usage?.cost === 'number' && Number.isFinite(data.usage.cost) && data.usage.cost >= 0
+          ? data.usage.cost
+          : undefined;
+      if (reportedCost !== undefined) {
+        this.spentCostUsd += reportedCost;
+      }
+      const reasoningTokens =
+        typeof data.usage?.completion_tokens_details?.reasoning_tokens === 'number'
+          ? data.usage.completion_tokens_details.reasoning_tokens
+          : undefined;
+
       return Result.ok({
         content: choice.message.content,
         model: data.model,
+        ...(typeof data.provider === 'string' && data.provider ? { provider: data.provider } : {}),
         usage: data.usage ? {
           promptTokens: data.usage.prompt_tokens,
           completionTokens: data.usage.completion_tokens,
           totalTokens: data.usage.total_tokens,
+          ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+          ...(reportedCost !== undefined ? { costUsd: reportedCost } : {}),
         } : undefined,
         finishReason: this.mapFinishReason(choice.finish_reason),
         latencyMs,

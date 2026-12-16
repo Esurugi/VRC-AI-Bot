@@ -9,7 +9,14 @@ import {
   DEFAULT_FREE_DECISION_MODEL,
   OpenRouterFreeDecisionAdapter,
 } from '../platform/decision/openrouter-free-decision-adapter.js';
-import { validateFreeModel, type LlmClient } from '../platform/llm/ports.js';
+import { OpenRouterClient } from '../platform/llm/openrouter-client.js';
+import {
+  validateFreeModel,
+  type LlmClient,
+  type OpenRouterProviderPreferences,
+  type OpenRouterReasoningConfig,
+} from '../platform/llm/ports.js';
+import type { RequestBudget } from '../platform/llm/request-budget.js';
 import {
   classifySourceKind,
   extractConditionFootnotes,
@@ -108,12 +115,83 @@ export function buildSearchProvider(
     logger.warn(`[Phase2] Invalid RustXNG endpoint; live search disabled (${check.error})`);
     return { search: async () => Result.err('invalid_response') };
   }
+  const rawEngines = env.RUSTXNG_ENGINES?.trim();
+  const engines = rawEngines
+    ? rawEngines
+        .split(',')
+        .map((e) => e.trim())
+        .filter(Boolean)
+    : undefined;
+  if (engines?.some((e) => /google/i.test(e))) {
+    logger.warn('[Phase2] RUSTXNG_ENGINES contains prohibited Google engine; live search disabled');
+    return { search: async () => Result.err('invalid_response') };
+  }
   logger.info(`[Phase2] SearchProvider: RustXngSearchProvider (${check.value})`);
   return new RustXngSearchProvider({
     endpoint: check.value,
+    ...(engines && engines.length > 0 ? { engines } : {}),
     nowMs: () => clock.now().getTime(),
     ...(fetchImpl ? { fetchImpl } : {}),
   });
+}
+
+export function buildAnswerLlmClient(
+  env: NodeJS.ProcessEnv,
+  apiKey: string,
+  fallbackLlm: LlmClient | undefined,
+  options: {
+    readonly rpmLimit: number;
+    readonly rpdLimit: number;
+    readonly clock: Clock;
+    readonly budget?: RequestBudget;
+    readonly fetchImpl?: typeof fetch;
+    readonly logger: PortLogger;
+  },
+): LlmClient | undefined {
+  const answerModel = env.OPENROUTER_ANSWER_MODEL?.trim();
+  if (!answerModel || !apiKey) return fallbackLlm;
+  const freeCheck = validateFreeModel(answerModel);
+  const allowPaid = /^(1|true|yes)$/iu.test(env.OPENROUTER_ANSWER_ALLOW_PAID?.trim() ?? '');
+  if (!freeCheck.ok && !allowPaid) {
+    options.logger.warn(
+      `[Phase2] OPENROUTER_ANSWER_MODEL (${answerModel}) requires OPENROUTER_ANSWER_ALLOW_PAID=true; falling back to default LLM`,
+    );
+    return fallbackLlm;
+  }
+  const rawMaxCost = env.OPENROUTER_ANSWER_MAX_COST_USD?.trim();
+  const parsedMaxCost = rawMaxCost ? Number(rawMaxCost) : undefined;
+  if (!freeCheck.ok && (parsedMaxCost === undefined || !Number.isFinite(parsedMaxCost) || parsedMaxCost <= 0)) {
+    options.logger.warn(
+      '[Phase2] Paid OPENROUTER_ANSWER_MODEL requires positive OPENROUTER_ANSWER_MAX_COST_USD; falling back to default LLM',
+    );
+    return fallbackLlm;
+  }
+  const rawProviders = env.OPENROUTER_ANSWER_PROVIDER?.trim();
+  const providerOrder = rawProviders ? rawProviders.split(',').map((s) => s.trim()).filter(Boolean) : [];
+  const provider: OpenRouterProviderPreferences | undefined =
+    providerOrder.length > 0 ? { order: providerOrder, allowFallbacks: false } : undefined;
+  const disableReasoning = /^(1|true|yes)$/iu.test(env.OPENROUTER_ANSWER_DISABLE_REASONING?.trim() ?? '');
+  const reasoning: OpenRouterReasoningConfig | undefined = disableReasoning ? { enabled: false } : undefined;
+  options.logger.info(
+    `[Phase2] Dedicated answer LLM configured (model=${answerModel}, paid=${!freeCheck.ok}, provider=${providerOrder.join(',') || 'auto'}, thinkingOff=${disableReasoning})`,
+  );
+  return new OpenRouterClient(
+    {
+      apiKey,
+      model: answerModel,
+      ...(allowPaid && !freeCheck.ok ? { allowPaidModel: true } : {}),
+      ...(parsedMaxCost !== undefined && Number.isFinite(parsedMaxCost) && parsedMaxCost > 0
+        ? { maxCostUsd: parsedMaxCost }
+        : {}),
+      ...(provider ? { provider } : {}),
+      ...(reasoning ? { reasoning } : {}),
+      rpmLimit: options.rpmLimit,
+      rpdLimit: options.rpdLimit,
+      clock: options.clock,
+      ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+    },
+    options.budget,
+  );
 }
 
 export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort {

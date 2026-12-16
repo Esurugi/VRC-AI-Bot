@@ -37,6 +37,7 @@ import { createContainer } from './container.js';
 import { isPlaceholderSecret } from './env.js';
 import type { Runtime } from './lifecycle.js';
 import {
+  buildAnswerLlmClient,
   buildDecisionPort,
   buildSearchProvider,
   buildVisibleFtsPort,
@@ -297,38 +298,49 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
     });
 
     let llm: LlmClient | undefined;
+    let answerLlm: LlmClient | undefined;
     const apiKey = env.OPENROUTER_API_KEY?.trim() ?? '';
     const freeModel = env.OPENROUTER_FREE_MODEL?.trim() ?? '';
     if (apiKey) {
       if (isPlaceholderSecret(apiKey)) {
         logger.warn('[Phase2] OPENROUTER_API_KEY is a placeholder value; LLM disabled (ops core unaffected)');
-      } else if (!freeModel) {
-        logger.warn('[Phase2] OPENROUTER_FREE_MODEL is missing while OPENROUTER_API_KEY is set; LLM disabled');
       } else {
-        const modelCheck = validateFreeModel(freeModel);
-        if (!modelCheck.ok) {
-          logger.warn(`[Phase2] LLM disabled: ${modelCheck.error}`);
+        const rpmLimit = parseBoundedPositiveInt(env.OPENROUTER_RPM_LIMIT, 20, 60, 'OPENROUTER_RPM_LIMIT', logger);
+        const rpdLimit = parseBoundedPositiveInt(env.OPENROUTER_RPD_LIMIT, 50, 1000, 'OPENROUTER_RPD_LIMIT', logger);
+        const sharedSqliteBudget = createSqliteRequestBudget(services.db.getDatabase(), {
+          clock,
+          rpmLimit,
+          rpdLimit,
+        });
+        if (!freeModel) {
+          logger.warn('[Phase2] OPENROUTER_FREE_MODEL is missing while OPENROUTER_API_KEY is set; default free LLM disabled');
         } else {
-          const rpmLimit = parseBoundedPositiveInt(env.OPENROUTER_RPM_LIMIT, 20, 60, 'OPENROUTER_RPM_LIMIT', logger);
-          const rpdLimit = parseBoundedPositiveInt(env.OPENROUTER_RPD_LIMIT, 50, 1000, 'OPENROUTER_RPD_LIMIT', logger);
-          const sharedSqliteBudget = createSqliteRequestBudget(services.db.getDatabase(), {
-            clock,
-            rpmLimit,
-            rpdLimit,
-          });
-          llm = new OpenRouterClient(
-            {
-              apiKey,
-              model: freeModel,
-              rpmLimit,
-              rpdLimit,
-              clock,
-              ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
-            },
-            sharedSqliteBudget,
-          );
-          logger.info(`[Phase2] OpenRouter free model enabled (${freeModel}, rpm=${rpmLimit}, rpd=${rpdLimit})`);
+          const modelCheck = validateFreeModel(freeModel);
+          if (!modelCheck.ok) {
+            logger.warn(`[Phase2] LLM disabled: ${modelCheck.error}`);
+          } else {
+            llm = new OpenRouterClient(
+              {
+                apiKey,
+                model: freeModel,
+                rpmLimit,
+                rpdLimit,
+                clock,
+                ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+              },
+              sharedSqliteBudget,
+            );
+            logger.info(`[Phase2] OpenRouter free model enabled (${freeModel}, rpm=${rpmLimit}, rpd=${rpdLimit})`);
+          }
         }
+        answerLlm = buildAnswerLlmClient(env, apiKey, llm, {
+          rpmLimit,
+          rpdLimit,
+          clock,
+          budget: sharedSqliteBudget,
+          ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
+          logger,
+        });
       }
     } else {
       logger.info('[Phase2] OPENROUTER_API_KEY not set; running with ops core + local knowledge only');
@@ -343,8 +355,8 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
     const reader = options.evidenceReader ?? new PublicEvidenceReader(transport);
     const answer: AnswerPort =
       options.answerPort ??
-      (llm
-        ? new ChatSearchAnswerAdapter(llm, { nowMs: () => clock.now().getTime() })
+      (answerLlm
+        ? new ChatSearchAnswerAdapter(answerLlm, { nowMs: () => clock.now().getTime() })
         : { compose: async () => Result.err('disabled') });
 
     const phase2Ui = createPhase2GovernanceUiHandler({

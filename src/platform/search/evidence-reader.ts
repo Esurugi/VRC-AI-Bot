@@ -70,6 +70,65 @@ export function classifySourceKind(url: string): 'official' | 'original' | 'prac
   }
 }
 
+export function buildRelevantExcerpt(
+  body: string,
+  requiredAxes: readonly string[] = [],
+  maxChars = 2400,
+): string {
+  const trimmed = body.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+
+  const headBudget = Math.min(600, Math.floor(maxChars * 0.25));
+  const parts: string[] = [trimmed.slice(0, headBudget).trim()];
+  let used = parts[0]!.length;
+
+  const lower = trimmed.toLowerCase();
+  const spans: Array<{ start: number; end: number }> = [];
+  const addWindow = (idx: number, before = 140, after = 420) => {
+    const start = Math.max(headBudget, idx - before);
+    const end = Math.min(trimmed.length, idx + after);
+    if (end <= start) return;
+    if (spans.some((s) => start <= s.end && end >= s.start)) return;
+    spans.push({ start, end });
+  };
+
+  for (const axis of requiredAxes) {
+    const needle = axis.trim().toLowerCase();
+    if (needle.length < 2) continue;
+    let from = headBudget;
+    let hits = 0;
+    while (hits < 2) {
+      const idx = lower.indexOf(needle, from);
+      if (idx < 0) break;
+      addWindow(idx);
+      from = idx + needle.length + 200;
+      hits++;
+    }
+  }
+
+  for (const m of trimmed.slice(headBudget).matchAll(new RegExp(CONDITION_SENTENCE_RE.source, 'gi'))) {
+    if (spans.length >= 6) break;
+    if (m.index !== undefined) addWindow(headBudget + m.index, 120, 340);
+  }
+
+  spans.sort((a, b) => a.start - b.start);
+  for (const span of spans) {
+    const chunk = trimmed.slice(span.start, span.end).trim();
+    if (!chunk) continue;
+    const sep = used > 0 ? '\n...\n' : '';
+    if (used + sep.length + chunk.length > maxChars) {
+      const remain = maxChars - used - sep.length;
+      if (remain > 80) parts.push(chunk.slice(0, remain).trim());
+      break;
+    }
+    parts.push(chunk);
+    used += sep.length + chunk.length;
+  }
+
+  if (parts.length === 1) return trimmed.slice(0, maxChars);
+  return parts.join('\n...\n').slice(0, maxChars);
+}
+
 export class PublicEvidenceReader implements EvidenceReaderPort {
   constructor(private readonly transport: PublicKnowledgeTransport) {}
 
@@ -128,7 +187,7 @@ export class PublicEvidenceReader implements EvidenceReaderPort {
         url,
         title: page.title.slice(0, 200),
         kind,
-        excerpt: page.body.slice(0, 2400),
+        excerpt: buildRelevantExcerpt(page.body, options.requiredAxes, 2400),
         footnotes,
         ...(publishedDate ? { publishedDate } : {}),
         fetchedAt: page.fetchedAt,

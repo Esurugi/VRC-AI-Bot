@@ -5,12 +5,41 @@ import type {
   CompiledSearchQuery,
   DecisionFocus,
   EvidenceReaderPort,
+  SearchHit,
   SearchProvider,
   TopicCandidate,
   VerifiedEvidence,
   VisibleFtsPort,
 } from '../../ports/chat-search.js';
+import { matchesHost } from '../../shared/url-validation.js';
 import { extractPublishedDate, isSafeHttpsUrl } from './chat-search-reservations.js';
+
+const OFFICIAL_DOMAINS = ['creators.vrchat.com', 'docs.vrchat.com', 'help.vrchat.com'] as const;
+const ORIGINAL_DOMAINS = ['arxiv.org', 'github.com', 'raw.githubusercontent.com'] as const;
+
+function matchesExpectedSourceKind(url: string, expectedKind: 'official' | 'original' | 'practice'): boolean {
+  if (expectedKind === 'practice') return true;
+  try {
+    const host = new URL(url).hostname;
+    const allowlist = expectedKind === 'official' ? OFFICIAL_DOMAINS : ORIGINAL_DOMAINS;
+    return allowlist.some((d) => matchesHost(host, d));
+  } catch {
+    return false;
+  }
+}
+
+export function selectPreferredSearchHit(
+  hits: readonly SearchHit[],
+  expectedKind: 'official' | 'original' | 'practice',
+): SearchHit | undefined {
+  const safeHits = hits.filter((h) => isSafeHttpsUrl(h.url));
+  if (safeHits.length === 0) return undefined;
+  if (expectedKind !== 'practice') {
+    const preferred = safeHits.find((h) => matchesExpectedSourceKind(h.url, expectedKind));
+    if (preferred) return preferred;
+  }
+  return safeHits[0];
+}
 
 export interface EvidenceLookupParams {
   readonly guildId: string;
@@ -89,7 +118,7 @@ export async function acquireVerifiedEvidence(
   const tSearch = params.nowMs();
   params.recordExternalCall('W');
   const searchRes = await params.search.search(params.compiled, {
-    deadlineMs: Math.min(params.remainingMs(), params.searchTimeoutMs ?? 1500),
+    deadlineMs: Math.min(params.remainingMs(), params.searchTimeoutMs ?? 2500),
     maxResults: 5,
   });
   params.recordStageLatency('search', params.nowMs() - tSearch);
@@ -107,20 +136,21 @@ export async function acquireVerifiedEvidence(
   if (beforeReadFresh) return { ok: false, abortSilent: true, reason: beforeReadFresh };
   if (params.remainingMs() <= 200) return { ok: false, abortSilent: true, reason: 'deadline_exceeded' };
 
-  const candidateHit = searchRes.value.hits.find((h) => isSafeHttpsUrl(h.url));
+  const expectedKind: 'official' | 'original' | 'practice' =
+    params.candidate.domainKind === 'official_spec'
+      ? 'official'
+      : params.candidate.domainKind === 'paper' || params.candidate.domainKind === 'code_release'
+        ? 'original'
+        : 'practice';
+  const candidateHit = selectPreferredSearchHit(searchRes.value.hits, expectedKind);
   if (!candidateHit) return { ok: false, abortSilent: false, reason: 'no_https_candidate' };
 
   const tRead = params.nowMs();
   params.recordExternalCall('R');
   const readRes = await params.reader.read(candidateHit.url, {
-    deadlineMs: Math.min(params.remainingMs(), params.readTimeoutMs ?? 1500),
+    deadlineMs: Math.min(params.remainingMs(), params.readTimeoutMs ?? 2500),
     requiredAxes: params.candidate.exceptionAxes,
-    expectedKind:
-      params.candidate.domainKind === 'official_spec'
-        ? 'official'
-        : params.candidate.domainKind === 'paper' || params.candidate.domainKind === 'code_release'
-          ? 'original'
-          : 'practice',
+    expectedKind,
   });
   params.recordStageLatency('read', params.nowMs() - tRead);
 

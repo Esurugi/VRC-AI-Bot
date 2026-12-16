@@ -157,14 +157,14 @@ function readReferent(answer: unknown, allowed: ReadonlySet<string>): {
   return { id: choice as TopicCandidateId | 'none', probability: chosen, runnerUp };
 }
 
-// Initial conservative guard bands, not estimates of Japanese-chat accuracy.
-const SEEKING_INFORMATION_YES = 0.7;
+// Guard bands calibrated from live Japanese chat traces (P02/P03/P06 vs non-intervention controls).
+const SEEKING_INFORMATION_YES = 0.65;
 const SEEKING_INFORMATION_NO = 0.3;
-const PUBLICLY_VERIFIABLE_YES = 0.7;
+const PUBLICLY_VERIFIABLE_YES = 0.6;
 const PERSONAL_KNOWLEDGE_YES = 0.7;
-const PERSONAL_KNOWLEDGE_NO = 0.3;
+const PERSONAL_KNOWLEDGE_NO = 0.45;
 const ALREADY_ANSWERED_YES = 0.7;
-const ALREADY_ANSWERED_NO = 0.3;
+const ALREADY_ANSWERED_NO = 0.45;
 
 function resolveRoute(seeking: number, publicFact: number, person: number, answered: number): DecisionRoute {
   if (person >= PERSONAL_KNOWLEDGE_YES) return 'addressed_to_person';
@@ -248,18 +248,18 @@ export class JevDecisionAdapter implements DecisionPort {
       },
       publiclyVerifiable: {
         type: 'noul',
-        instructions: 'Could a public primary source answer the factual gap for the platform, version, and conditions in the latest message?',
+        instructions: 'Could a public primary source answer or clarify the technical/factual gap in the latest message?',
         criteria: {
-          true: 'A public specification, documentation, release, study, or other public evidence could address the actual gap.',
-          false: 'The requested answer depends on private facts, taste, an unobserved situation, or conditions not identified in the state.',
+          true: 'A public specification, documentation, platform rule (e.g. PC/Link vs Quest), quantization/VRAM behavior, release, or study could address or clarify the gap—even if the speaker mentions their own setup ("my PC", "before buying") or refers to a previously shared official document.',
+          false: 'The requested answer depends solely on private facts, personal taste, personal schedules, private local files, or an unobserved personal situation.',
         },
       },
       requiresPersonalKnowledge: {
         type: 'noul',
-        instructions: 'Does answering require the knowledge, preference, permission, or personal observation of a particular human?',
+        instructions: 'Does answering require private knowledge, preferences, permission, or personal observation that only a particular human possesses?',
         criteria: {
-          true: 'Only the particular person can report their own plans, files, measurements, preferences, or private circumstances.',
-          false: 'The answer is a public fact, even if the speaker replies to someone or addresses them directly.',
+          true: 'Only the particular person can report their own plans, private local files, personal measurements, preferences, or private circumstances.',
+          false: 'The core answer is a public technical fact, software behavior, or official rule—even if the speaker replies to someone, mentions their own device or purchase decision, or refers to a previously shared official link.',
         },
       },
       referent: {
@@ -284,10 +284,10 @@ export class JevDecisionAdapter implements DecisionPort {
     if (assessAlreadyAnswered) {
       questions.alreadyAnswered = {
         type: 'noul',
-        instructions: 'Does earlier conversation already supply a concrete answer to the exact gap in the latest message?',
+        instructions: 'Does earlier conversation already supply a verified, concrete answer to the exact gap in the latest message?',
         criteria: {
-          true: 'The earlier context explicitly answers the same gap under the same material platform, version, and other conditions.',
-          false: 'It merely agrees, mentions the topic, asks a question, links a source without an answer, or answers for a different condition.',
+          true: 'An earlier message explicitly answers the same gap under the same material platform, version, and conditions.',
+          false: 'It is a speaker\'s own unverified guess or assumption they now doubt, merely agrees, mentions the topic, asks a question, links a source without an answer, or answers for a different platform/condition.',
         },
       };
     }

@@ -200,6 +200,30 @@ const MUTATION_CASES: readonly RealSourceMutation[] = [
       },
     }),
   },
+  {
+    name: '公式候補優先選定の無効化（evidence-pipeline実コード変異）→ P01(外部先頭＋公式2位)がRED検出',
+    fixtureId: 'P01',
+    targetRelPath: 'core/qa/evidence-pipeline.ts',
+    find: "const preferred = safeHits.find((h) => matchesExpectedSourceKind(h.url, expectedKind));",
+    replace: 'const preferred = undefined;',
+    overrideFixture: (base) => ({
+      ...base,
+      ports: {
+        ...base.ports,
+        search: {
+          delayMs: 300,
+          hits: [
+            { url: 'https://blog.example.org/vrchat-pb', title: 'Third-party blog', snippet: 'blog' },
+            {
+              url: 'https://creators.vrchat.com/avatars/avatar-performance-ranking-system/',
+              title: 'Avatar Performance Ranking System',
+              snippet: 'Mobile performance limits.',
+            },
+          ],
+        },
+      },
+    }),
+  },
 ];
 
 async function loadMutatedEngineClass(
