@@ -66,6 +66,24 @@ export type EvidenceLookupOutcome =
   | { readonly ok: false; readonly abortSilent: true; readonly reason: string }
   | { readonly ok: false; readonly abortSilent: false; readonly reason: string };
 
+function buildLookupAxes(candidate: TopicCandidate): readonly string[] {
+  const base = [...candidate.exceptionAxes];
+  const prioritized: string[] = [];
+  if (candidate.version) prioritized.push(candidate.version);
+  if (candidate.platform === 'PC') {
+    prioritized.push('PC', 'PC Limits', 'Minimum Displayed Performance Rank');
+  } else if (candidate.platform === 'Quest') {
+    prioritized.push('Quest', 'mobile', 'Mobile Avatar Component Limits');
+  }
+  const filtered = base.filter((axis) => {
+    const low = axis.toLowerCase();
+    if (candidate.platform === 'PC' && (low === 'mobile' || low === 'quest')) return false;
+    if (candidate.platform === 'Quest' && low === 'pc') return false;
+    return true;
+  });
+  return [...new Set([...prioritized, ...filtered])];
+}
+
 export async function acquireVerifiedEvidence(
   params: EvidenceLookupParams,
 ): Promise<EvidenceLookupOutcome> {
@@ -149,7 +167,7 @@ export async function acquireVerifiedEvidence(
   params.recordExternalCall('R');
   const readRes = await params.reader.read(candidateHit.url, {
     deadlineMs: Math.min(params.remainingMs(), params.readTimeoutMs ?? 2500),
-    requiredAxes: params.candidate.exceptionAxes,
+    requiredAxes: buildLookupAxes(params.candidate),
     expectedKind,
   });
   params.recordStageLatency('read', params.nowMs() - tRead);

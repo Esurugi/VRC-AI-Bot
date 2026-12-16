@@ -120,22 +120,27 @@ function rankSearchHit(hit: SearchHit, sites: readonly SiteHint[], topicKey: str
     const url = new URL(hit.url);
     const host = url.hostname;
     if (sites.some(site => matchesSite(url, site))) score += 100;
+    if (topicKey === 'llamacpp:quantization:q4_k_m' && /\/blob\/[^/]+\/tools\/quantize\/README\.md$/u.test(url.pathname)) score += 240;
     if (topicKey === 'llamacpp:quantization:q4_k_m' && /\/blob\/[^/]+\/src\/llama-quant\.cpp$/u.test(url.pathname)) score += 200;
-    if (topicKey === 'llamacpp:quantization:q4_k_m' && /\/blob\/[^/]+\/tools\/quantize\/README\.md$/u.test(url.pathname)) score += 120;
-    if (topicKey.startsWith('vrchat:avatar-performance:physbones-show-avatar')) {
+    const isOfficialVrchatHost =
+      matchesHost(host, 'creators.vrchat.com') ||
+      matchesHost(host, 'docs.vrchat.com') ||
+      matchesHost(host, 'help.vrchat.com');
+    if (topicKey.startsWith('vrchat:avatar-performance:physbones-show-avatar') && isOfficialVrchatHost) {
       const p = url.pathname.toLowerCase();
-      if (matchesHost(host, 'creators.vrchat.com') && p.includes('avatar-performance-ranking-system')) score += 150;
-      else if (matchesHost(host, 'creators.vrchat.com') && p.includes('quest-content-limitations')) score += 100;
+      if (p.includes('avatar-performance-ranking-system')) {
+        score += 220 + (matchesHost(host, 'creators.vrchat.com') ? 20 : 0);
+      } else if (p.includes('quest-content-limitations')) {
+        score += 140;
+      }
     }
-    if (topicKey === 'vrchat:economy:ai-tag-disclosure') {
+    if (topicKey === 'vrchat:economy:ai-tag-disclosure' && isOfficialVrchatHost) {
       const p = url.pathname.toLowerCase();
-      if (matchesHost(host, 'creators.vrchat.com') && /ai-(?:content|usage)-disclosure/.test(p)) score += 150;
+      if (/ai-(?:content|usage)-disclosure/.test(p)) score += 220;
     }
     if (topicKey === 'llm:research:kv-cache-compression' && url.pathname.startsWith('/abs/')) score += 20;
     if (
-      matchesHost(host, 'creators.vrchat.com') ||
-      matchesHost(host, 'docs.vrchat.com') ||
-      matchesHost(host, 'help.vrchat.com') ||
+      isOfficialVrchatHost ||
       matchesHost(host, 'arxiv.org') ||
       matchesHost(host, 'github.com')
     ) {

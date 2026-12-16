@@ -180,21 +180,34 @@ function extractTitleAndText(raw: string, contentType: string): { title: string;
     raw.match(/<article[^>]*>([\s\S]*?)<\/article>/i)?.[1] ??
     raw.match(/<main[^>]*>([\s\S]*?)<\/main>/i)?.[1] ??
     raw;
-  const stripHtml = (src: string) =>
-    src
-      .replace(/<(script|style|noscript|nav|header|footer)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-      .replace(/<[^>]+>/g, ' ')
+  const decodeEntities = (s: string) =>
+    s
+      .replace(/\u200B/g, '')
       .replace(/&nbsp;/gi, ' ')
       .replace(/&amp;/gi, '&')
       .replace(/&lt;/gi, '<')
       .replace(/&gt;/gi, '>')
       .replace(/&quot;/gi, '"')
-      .replace(/&#x27;|&#39;/gi, "'")
-      .replace(/\s+/g, ' ')
+      .replace(/&#x27;|&#39;/gi, "'");
+  const stripHtml = (src: string) =>
+    decodeEntities(
+      src
+        .replace(/<(script|style|noscript|nav|header|footer)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+        .replace(/<h([1-4])[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, lvl: string, inner: string) => {
+          const text = inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+          return text ? `\n${'#'.repeat(Number(lvl))} ${text}\n` : '\n';
+        })
+        .replace(/<(?:\/p|\/li|\/tr|\/div|\/section|br\s*\/?)>/gi, '\n')
+        .replace(/<[^>]+>/g, ' '),
+    )
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .filter((line) => line.length > 0)
+      .join('\n')
       .trim();
   const cleaned = stripHtml(focusedHtml) || stripHtml(raw);
   if (!cleaned) return undefined;
-  const title = (titleMatch?.[1]?.replace(/\s+/g, ' ').trim() || cleaned.slice(0, 80)).slice(0, 200);
+  const title = (decodeEntities(titleMatch?.[1] ?? '').replace(/\s+/g, ' ').trim() || cleaned.slice(0, 80)).slice(0, 200);
   return { title, body: cleaned };
 }
 

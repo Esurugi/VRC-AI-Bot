@@ -34,7 +34,7 @@ export const GLOSSARY_RULES: readonly GlossaryRule[] = [
     aliases: ['PB', 'PhysBones', 'Show Avatar', 'Very Poor', '揺れ物', '強制表示'],
     matchRe: /(?:physbones?|(?<![a-z0-9])pb(?![a-z0-9])|show\s*avatar|very\s*poor|揺れ物|強制表示)/iu,
     defaultPredicate: 'avatar performance ranking Show Avatar PhysBones limits',
-    exceptionAxes: ['component limit', 'hard limit', 'footnote', 'Show Avatar', 'mobile', 'Quest', 'PC'],
+    exceptionAxes: ['PhysBones', 'component limit', 'hard limit', 'footnote', 'Show Avatar', 'mobile', 'Quest', 'PC'],
     queryTemplate: ({ platform, focus, selectedException }) => {
       const plat = platform === 'PC' ? 'PC' : 'Quest';
       const rule = focus === 'exception' || selectedException ? 'Show Avatar limits' : 'performance ranking';
@@ -58,7 +58,7 @@ export const GLOSSARY_RULES: readonly GlossaryRule[] = [
     aliases: ['Q4_K_M', 'Q6_K', 'GGUF', 'llama.cpp', '重み量子化', '量子化'],
     matchRe: /(?:q[2-8]_[01k](?:_[sml])?|gguf|llama\.cpp|重み量子化)/iu,
     defaultPredicate: 'mixed quantization bpw VRAM KV cache',
-    exceptionAxes: ['mixed quantization', 'Q6_K', 'KV cache', 'VRAM'],
+    exceptionAxes: ['mixed quantization', 'bits/weight', 'Memory', 'Q6_K', 'KV cache', 'VRAM'],
     queryTemplate: ({ version }) => {
       const quant = version ?? 'Q4_K_M';
       return `site:github.com/ggml-org/llama.cpp llama.cpp ${quant} llama-quant.cpp`;
