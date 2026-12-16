@@ -119,6 +119,9 @@ export class PublicEvidenceReader implements EvidenceReaderPort {
       const footnotes = extractConditionFootnotes(page.body, options.requiredAxes);
       const publishedDate = page.body.match(DATE_RE)?.[1];
       const kind = classifySourceKind(url);
+      if (options.expectedKind && options.expectedKind !== 'practice' && kind !== options.expectedKind) {
+        return Result.err('unexpected_source_kind');
+      }
 
       return Result.ok({
         evidenceId,

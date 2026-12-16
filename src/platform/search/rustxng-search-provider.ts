@@ -44,17 +44,32 @@ function isSafeHttpsResultUrl(raw: unknown): raw is string {
   }
 }
 
-function extractSiteHints(rawQuery: string): { readonly cleanQuery: string; readonly preferredHosts: readonly string[] } {
-  const preferredHosts: string[] = [];
+interface SiteHint {
+  readonly host: string;
+  readonly path: string;
+}
+
+function extractSiteHints(rawQuery: string): { readonly cleanQuery: string; readonly sites: readonly SiteHint[] } {
+  const sites: SiteHint[] = [];
   const cleanQuery = rawQuery
     .replace(/\bsite:([a-z0-9.-]+(?:\/[^\s]*)?)/giu, (_m, target: string) => {
-      const host = target.split('/')[0]?.toLowerCase();
-      if (host) preferredHosts.push(host);
+      try {
+        const url = new URL(`https://${target}`);
+        sites.push({ host: url.hostname, path: url.pathname.replace(/\/+$/u, '').toLowerCase() });
+      } catch {
+        // Invalid hints never contribute to ranking.
+      }
       return '';
     })
     .replace(/\s+/gu, ' ')
     .trim();
-  return { cleanQuery: cleanQuery || rawQuery.trim(), preferredHosts };
+  return { cleanQuery, sites };
+}
+
+function matchesSite(url: URL, site: SiteHint): boolean {
+  if (url.hostname !== site.host) return false;
+  const path = url.pathname.toLowerCase();
+  return !site.path || path === site.path || path.startsWith(`${site.path}/`);
 }
 
 function extractTopicAnchorTokens(compiled: CompiledSearchQuery): string[] {
@@ -69,14 +84,27 @@ function extractTopicAnchorTokens(compiled: CompiledSearchQuery): string[] {
 
 function isRelevantHit(
   hit: SearchHit,
-  preferredHosts: readonly string[],
+  sites: readonly SiteHint[],
   anchorTokens: readonly string[],
+  topicKey: string,
 ): boolean {
   try {
-    const host = new URL(hit.url).hostname;
-    if (preferredHosts.some((p) => matchesHost(host, p))) return true;
+    const url = new URL(hit.url);
+    const host = url.hostname;
     const haystack = `${hit.url} ${hit.title} ${hit.snippet}`.toLowerCase();
-    if (matchesHost(host, 'developer.mozilla.org') && !preferredHosts.some((p) => matchesHost('developer.mozilla.org', p))) {
+    if (topicKey === 'llamacpp:quantization:q4_k_m') {
+      return matchesSite(url, { host: 'github.com', path: '/ggml-org/llama.cpp' });
+    }
+    if (topicKey === 'llm:research:kv-cache-compression') {
+      return host === 'arxiv.org' && /^\/(abs|html)\//u.test(url.pathname)
+        && /\bkv[\s-]*cache\b|key[\s-]*value[\s-]*cache/u.test(haystack)
+        && /quantiz|quantis|compress|low[\s-]*bit/u.test(haystack);
+    }
+    if (topicKey === 'vrchat:economy:ai-tag-disclosure') {
+      return sites.some(site => matchesSite(url, site)) && /\bai[\s-]+content[\s-]+disclos/u.test(haystack);
+    }
+    if (sites.some(site => matchesSite(url, site))) return true;
+    if (matchesHost(host, 'developer.mozilla.org') && !sites.some(site => site.host === 'developer.mozilla.org')) {
       return anchorTokens.some((tok) => tok.length >= 4 && haystack.includes(tok));
     }
     if (anchorTokens.length === 0) return true;
@@ -86,11 +114,14 @@ function isRelevantHit(
   }
 }
 
-function rankSearchHit(hit: SearchHit, preferredHosts: readonly string[]): number {
+function rankSearchHit(hit: SearchHit, sites: readonly SiteHint[], topicKey: string): number {
   let score = 0;
   try {
-    const host = new URL(hit.url).hostname;
-    if (preferredHosts.some((p) => matchesHost(host, p))) score += 100;
+    const url = new URL(hit.url);
+    const host = url.hostname;
+    if (sites.some(site => matchesSite(url, site))) score += 100;
+    if (topicKey === 'llamacpp:quantization:q4_k_m' && /\/blob\/[^/]+\/src\/llama-quant\.cpp$/u.test(url.pathname)) score += 200;
+    if (topicKey === 'llm:research:kv-cache-compression' && url.pathname.startsWith('/abs/')) score += 20;
     if (
       matchesHost(host, 'creators.vrchat.com') ||
       matchesHost(host, 'arxiv.org') ||
@@ -98,7 +129,7 @@ function rankSearchHit(hit: SearchHit, preferredHosts: readonly string[]): numbe
     ) {
       score += 40;
     }
-    if (matchesHost(host, 'developer.mozilla.org') && !preferredHosts.some((p) => matchesHost('developer.mozilla.org', p))) {
+    if (matchesHost(host, 'developer.mozilla.org') && !sites.some(site => site.host === 'developer.mozilla.org')) {
       score -= 50;
     }
   } catch {
@@ -133,7 +164,8 @@ export class RustXngSearchProvider implements SearchProvider {
     const startedAt = this.nowMs();
     const rawQ = compiled.query.trim();
     if (!rawQ) return Result.err('empty_results');
-    const { cleanQuery, preferredHosts } = extractSiteHints(rawQ);
+    const { cleanQuery, sites } = extractSiteHints(rawQ);
+    if (!cleanQuery) return Result.err('empty_results');
 
     const params = new URLSearchParams({
       q: cleanQuery,
@@ -201,8 +233,8 @@ export class RustXngSearchProvider implements SearchProvider {
 
       const anchorTokens = extractTopicAnchorTokens(compiled);
       const hits = collected
-        .filter((h) => isRelevantHit(h, preferredHosts, anchorTokens))
-        .sort((a, b) => rankSearchHit(b, preferredHosts) - rankSearchHit(a, preferredHosts))
+        .filter((h) => isRelevantHit(h, sites, anchorTokens, compiled.topicKey))
+        .sort((a, b) => rankSearchHit(b, sites, compiled.topicKey) - rankSearchHit(a, sites, compiled.topicKey))
         .slice(0, maxResults);
 
       if (hits.length === 0) {

@@ -45,7 +45,6 @@ export interface ChatSearchEngineSettings extends GateSettings {
     readonly decision?: number;
     readonly search?: number;
     readonly read?: number;
-    readonly answer?: number;
   };
 }
 
@@ -294,7 +293,7 @@ export class ChatSearchEngine {
         latestText: sanitizeForExternal(trigger.text),
         candidates: bound.candidates,
         hasPendingFollowup: false,
-        deadlineMs: Math.min(remainingMs(), this.settings.stageTimeoutsMs?.decision ?? 1200),
+        deadlineMs: Math.min(remainingMs(), this.settings.stageTimeoutsMs?.decision ?? 3000),
       });
       stageLatencyMs.decision = this.ports.nowMs() - tDec;
 
@@ -400,9 +399,11 @@ export class ChatSearchEngine {
       candidate: selectedCandidate,
       focus: selectedFocus,
       evidence,
-      deadlineMs: Math.min(remainingMs(), this.settings.stageTimeoutsMs?.answer ?? 2000),
     });
     stageLatencyMs.answer = this.ports.nowMs() - tAnswer;
+    // A generation that completed late may not publish, even as a fallback.
+    const afterComposeFresh = checkFreshness(selectedCandidate);
+    if (afterComposeFresh) return makeTrace('silent', afterComposeFresh);
 
     if (!answerRes.ok) {
       if (triggerMode === 'non_mention') return makeTrace('silent', `answer_${answerRes.error}`);
@@ -410,7 +411,7 @@ export class ChatSearchEngine {
         'fallback_unknown',
         `answer_${answerRes.error}`,
         selectedCandidate.topicKey,
-        `${selectedCandidate.entity}について、今すぐ一次資料の本文まで確認できなかったよ。時間をおいて試すか、公式ページを直接見るのが確実かも。`,
+        `${selectedCandidate.entity}の資料は確認できたけど、今は回答にまとめられなかったよ。`,
         selectedCandidate,
       );
     }

@@ -8,7 +8,7 @@
     "shadowOnly": true,
     "decisionProvider": "jev",
     "cooldownMs": 60000,
-    "deadlineMs": 4000,
+    "deadlineMs": 8000,
     "ftsMaxAgeMs": 604800000,
     "nonMentionDailyCap": 30,
     "jevMonthlyBudgetUsd": 1.0,

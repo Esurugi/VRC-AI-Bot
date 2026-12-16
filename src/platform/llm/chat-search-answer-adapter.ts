@@ -47,8 +47,6 @@ export class ChatSearchAnswerAdapter implements AnswerPort, ChatPersonaPort {
 
   async compose(request: AnswerComposeRequest): Promise<Result<AnswerComposeResponse, AnswerErrorCode>> {
     const startedAt = this.nowMs();
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.max(200, request.deadlineMs));
 
     const footnotesBlock =
       request.evidence.footnotes.length > 0
@@ -74,7 +72,6 @@ export class ChatSearchAnswerAdapter implements AnswerPort, ChatPersonaPort {
       // No artificial maxTokens cap (per decision log 2026-03-11T23:35 & v2 requirements)
       const res = await this.llm.complete({
         temperature: 0.3,
-        signal: controller.signal,
         messages: [
           { role: 'system', content: TIRAPIKO_TONE_B_SYSTEM_PROMPT },
           { role: 'user', content: userPrompt },
@@ -101,8 +98,6 @@ export class ChatSearchAnswerAdapter implements AnswerPort, ChatPersonaPort {
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') return Result.err('timeout');
       return Result.err('transport_error');
-    } finally {
-      clearTimeout(timer);
     }
   }
 

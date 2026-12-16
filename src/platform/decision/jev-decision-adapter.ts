@@ -100,14 +100,6 @@ export interface JevDecisionAdapterConfig {
   readonly nowMs?: () => number;
 }
 
-const VALID_ROUTES = new Set<DecisionRoute>([
-  'open_fact',
-  'already_resolved',
-  'addressed_to_person',
-  'social',
-  'ambiguous',
-]);
-
 const VALID_FOCUSES = new Set<DecisionFocus>([
   'official_rule',
   'exception',
@@ -116,32 +108,83 @@ const VALID_FOCUSES = new Set<DecisionFocus>([
   'none',
 ]);
 
-interface SystemOneChoiceAnswer {
-  readonly type: 'choice';
-  readonly choice: string;
-  readonly confidence: number;
-  readonly probabilities?: Record<string, number>;
-}
-
-interface SystemOneNoulAnswer {
-  readonly type: 'noul';
-  readonly noul: number;
-}
-
 interface SystemOneResponseBody {
   readonly model?: string;
-  readonly answers?: Record<string, SystemOneChoiceAnswer | SystemOneNoulAnswer | unknown>;
+  readonly answers?: Record<string, unknown>;
   readonly usage?: { readonly input_tokens?: number; readonly output_tokens?: number };
 }
 
-function secondHighestProbability(probs: Record<string, number> | undefined, topKey: string): number | undefined {
-  if (!probs) return undefined;
-  let second = -1;
-  for (const [k, v] of Object.entries(probs)) {
-    if (k === topKey) continue;
-    if (typeof v === 'number' && Number.isFinite(v) && v > second) second = v;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isProbability(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
+}
+
+function readNoul(answer: unknown): number | undefined {
+  return isRecord(answer) && answer.type === 'noul' && isProbability(answer.noul)
+    ? answer.noul
+    : undefined;
+}
+
+function readChoice(answer: unknown, allowed: ReadonlySet<string>): string | undefined {
+  return isRecord(answer) && answer.type === 'choice' && typeof answer.choice === 'string' && allowed.has(answer.choice)
+    ? answer.choice
+    : undefined;
+}
+
+function readReferent(answer: unknown, allowed: ReadonlySet<string>): {
+  readonly id: TopicCandidateId | 'none';
+  readonly probability: number;
+  readonly runnerUp: number;
+} | undefined {
+  const choice = readChoice(answer, allowed);
+  if (!choice || !isRecord(answer) || !isRecord(answer.probabilities)) return undefined;
+
+  const entries = Object.entries(answer.probabilities);
+  const chosen = answer.probabilities[choice];
+  if (entries.length !== allowed.size || !isProbability(chosen)) return undefined;
+
+  let sum = 0;
+  let runnerUp = 0;
+  for (const [id, value] of entries) {
+    if (!allowed.has(id) || !isProbability(value) || value > chosen) return undefined;
+    sum += value;
+    if (id !== choice) runnerUp = Math.max(runnerUp, value);
   }
-  return second >= 0 ? second : undefined;
+  if (Math.abs(sum - 1) > 1e-6) return undefined;
+  return { id: choice as TopicCandidateId | 'none', probability: chosen, runnerUp };
+}
+
+// Initial conservative guard bands, not estimates of Japanese-chat accuracy.
+const SEEKING_INFORMATION_YES = 0.7;
+const SEEKING_INFORMATION_NO = 0.3;
+const PUBLICLY_VERIFIABLE_YES = 0.7;
+const PERSONAL_KNOWLEDGE_YES = 0.7;
+const PERSONAL_KNOWLEDGE_NO = 0.3;
+const ALREADY_ANSWERED_YES = 0.7;
+const ALREADY_ANSWERED_NO = 0.3;
+
+function resolveRoute(seeking: number, publicFact: number, person: number, answered: number): DecisionRoute {
+  if (person >= PERSONAL_KNOWLEDGE_YES) return 'addressed_to_person';
+  if (answered >= ALREADY_ANSWERED_YES) return 'already_resolved';
+  if (seeking <= SEEKING_INFORMATION_NO) return 'social';
+  if (
+    seeking >= SEEKING_INFORMATION_YES &&
+    publicFact >= PUBLICLY_VERIFIABLE_YES &&
+    person <= PERSONAL_KNOWLEDGE_NO &&
+    answered <= ALREADY_ANSWERED_NO
+  ) return 'open_fact';
+  return 'ambiguous';
+}
+
+function hasPriorContext(request: DecisionRequest): boolean {
+  const latest = request.latestText.trim();
+  return request.sanitizedExcerpt.split('\n').some((line) => {
+    const text = line.replace(/^\[M\d+\]\s*/u, '').trim();
+    return text !== '' && text !== latest;
+  });
 }
 
 export class JevDecisionAdapter implements DecisionPort {
@@ -195,15 +238,28 @@ export class JevDecisionAdapter implements DecisionPort {
     }
 
     const questions: Record<string, unknown> = {
-      route: {
-        type: 'choice',
-        instructions: 'Classify the latest chat message for whether a bot should quietly fact-check it.',
+      seeksInformation: {
+        type: 'noul',
+        instructions: 'Does the latest message seek factual information or signal a concrete uncertainty the speaker wants resolved?',
         criteria: {
-          open_fact: 'An unresolved concrete factual/technical question or uncertain claim that can be verified.',
-          already_resolved: 'Another participant has already answered or resolved the question.',
-          addressed_to_person: 'Directed to a specific human participant, not a general factual question.',
-          social: 'Casual reaction, joke, emotion, or backchannel.',
-          ambiguous: 'Unclear subject or multiple possible referents.',
+          true: 'An actual question or a concrete expression of uncertainty, including an implicit question without a question mark.',
+          false: 'A greeting, joke, reaction, agreement, expression of taste, or rhetorical question with no information gap.',
+        },
+      },
+      publiclyVerifiable: {
+        type: 'noul',
+        instructions: 'Could a public primary source answer the factual gap for the platform, version, and conditions in the latest message?',
+        criteria: {
+          true: 'A public specification, documentation, release, study, or other public evidence could address the actual gap.',
+          false: 'The requested answer depends on private facts, taste, an unobserved situation, or conditions not identified in the state.',
+        },
+      },
+      requiresPersonalKnowledge: {
+        type: 'noul',
+        instructions: 'Does answering require the knowledge, preference, permission, or personal observation of a particular human?',
+        criteria: {
+          true: 'Only the particular person can report their own plans, files, measurements, preferences, or private circumstances.',
+          false: 'The answer is a public fact, even if the speaker replies to someone or addresses them directly.',
         },
       },
       referent: {
@@ -223,6 +279,18 @@ export class JevDecisionAdapter implements DecisionPort {
         },
       },
     };
+
+    const assessAlreadyAnswered = hasPriorContext(request);
+    if (assessAlreadyAnswered) {
+      questions.alreadyAnswered = {
+        type: 'noul',
+        instructions: 'Does earlier conversation already supply a concrete answer to the exact gap in the latest message?',
+        criteria: {
+          true: 'The earlier context explicitly answers the same gap under the same material platform, version, and other conditions.',
+          false: 'It merely agrees, mentions the topic, asks a question, links a source without an answer, or answers for a different condition.',
+        },
+      };
+    }
 
     if (request.hasPendingFollowup && request.followupExcerpt) {
       questions.resolvesPending = {
@@ -270,49 +338,44 @@ export class JevDecisionAdapter implements DecisionPort {
       if (response.status === 429) return Result.err('rate_limited_429');
       if (!response.ok) return Result.err('transport_error');
 
-      const data = (await response.json()) as SystemOneResponseBody;
+      const raw: unknown = await response.json();
+      const data = (isRecord(raw) ? raw : {}) as SystemOneResponseBody;
       const reportedTokens =
         typeof data.usage?.input_tokens === 'number' && Number.isFinite(data.usage.input_tokens) && data.usage.input_tokens > 0
           ? data.usage.input_tokens
           : Math.max(CONSERVATIVE_FALLBACK_INPUT_TOKENS, estimatedInputTokens);
       this.budgetStore.recordSpend(month, (reportedTokens * JEV_INPUT_USD_PER_MILLION) / 1_000_000, this.nowMs());
 
-      const routeAns = data.answers?.route as SystemOneChoiceAnswer | undefined;
-      const refAns = data.answers?.referent as SystemOneChoiceAnswer | undefined;
-      const focusAns = data.answers?.focus as SystemOneChoiceAnswer | undefined;
-      const noulAns = data.answers?.resolvesPending as SystemOneNoulAnswer | undefined;
+      const answers = data.answers;
+      if (!isRecord(answers)) return Result.err('invalid_response');
+
+      const seeksInformation = readNoul(answers.seeksInformation);
+      const publiclyVerifiable = readNoul(answers.publiclyVerifiable);
+      const requiresPersonalKnowledge = readNoul(answers.requiresPersonalKnowledge);
+      const alreadyAnswered = assessAlreadyAnswered ? readNoul(answers.alreadyAnswered) : 0;
+      const resolvesPending = request.hasPendingFollowup && request.followupExcerpt
+        ? readNoul(answers.resolvesPending)
+        : undefined;
+      const referent = readReferent(answers.referent, validReferents);
+      const focus = readChoice(answers.focus, VALID_FOCUSES);
 
       if (
-        !routeAns ||
-        routeAns.type !== 'choice' ||
-        !VALID_ROUTES.has(routeAns.choice as DecisionRoute) ||
-        typeof routeAns.confidence !== 'number' ||
-        !Number.isFinite(routeAns.confidence)
-      ) {
-        return Result.err('invalid_response');
-      }
-      if (!refAns || refAns.type !== 'choice' || !validReferents.has(refAns.choice)) {
-        return Result.err('invalid_response');
-      }
-      if (!focusAns || focusAns.type !== 'choice' || !VALID_FOCUSES.has(focusAns.choice as DecisionFocus)) {
-        return Result.err('invalid_response');
-      }
-
-      const secondConf = secondHighestProbability(routeAns.probabilities, routeAns.choice);
-      const resolvesPending =
-        noulAns && noulAns.type === 'noul' && typeof noulAns.noul === 'number' && Number.isFinite(noulAns.noul)
-          ? noulAns.noul >= 0.65
-          : undefined;
+        seeksInformation === undefined || publiclyVerifiable === undefined ||
+        requiresPersonalKnowledge === undefined || alreadyAnswered === undefined ||
+        (request.hasPendingFollowup && request.followupExcerpt && resolvesPending === undefined) ||
+        !referent || !focus
+      ) return Result.err('invalid_response');
 
       return Result.ok({
-        route: routeAns.choice as DecisionRoute,
-        referent: refAns.choice as TopicCandidateId | 'none',
-        focus: focusAns.choice as DecisionFocus,
-        ...(resolvesPending !== undefined ? { resolvesPending } : {}),
-        confidence: Math.min(routeAns.confidence, typeof refAns.confidence === 'number' ? refAns.confidence : 1),
-        ...(secondConf !== undefined ? { secondConfidence: secondConf } : {}),
+        route: resolveRoute(seeksInformation, publiclyVerifiable, requiresPersonalKnowledge, alreadyAnswered),
+        referent: referent.id,
+        focus: focus as DecisionFocus,
+        ...(resolvesPending !== undefined ? { resolvesPending: resolvesPending >= 0.65 } : {}),
+        // Both fields are probabilities for the same referent question, not auxiliary Choice confidence.
+        confidence: referent.probability,
+        secondConfidence: referent.runnerUp,
         provider: 'jev',
-        model: data.model ?? this.model,
+        model: typeof data.model === 'string' ? data.model : this.model,
         inputTokens: reportedTokens,
         latencyMs,
       });

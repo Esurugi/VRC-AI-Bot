@@ -36,9 +36,9 @@ export const GLOSSARY_RULES: readonly GlossaryRule[] = [
     defaultPredicate: 'avatar performance ranking Show Avatar PhysBones limits',
     exceptionAxes: ['component limit', 'hard limit', 'footnote', 'Show Avatar', 'mobile', 'Quest', 'PC'],
     queryTemplate: ({ platform, focus, selectedException }) => {
-      const plat = platform === 'PC' ? 'PC PCVR' : 'Quest mobile Android';
-      const exc = selectedException ?? (focus === 'exception' ? 'component hard limits' : 'ranking rules');
-      return `site:creators.vrchat.com avatar performance ranking Show Avatar PhysBones ${plat} ${exc}`.trim();
+      const plat = platform === 'PC' ? 'PC' : 'Quest';
+      const rule = focus === 'exception' || selectedException ? 'Show Avatar limits' : 'performance ranking';
+      return `site:creators.vrchat.com VRChat PhysBones ${plat} ${rule}`;
     },
   },
   {
@@ -49,10 +49,7 @@ export const GLOSSARY_RULES: readonly GlossaryRule[] = [
     matchRe: /(?:ai\s*タグ|ai\s*disclosure|ai\s*content|ストア掲載|otherまで付|ai開示)/iu,
     defaultPredicate: 'AI content disclosure tags search filter display',
     exceptionAxes: ['display', 'search filter', 'Other', 'No AI'],
-    queryTemplate: ({ focus }) => {
-      const suffix = focus === 'exception' ? 'Other tag search filter visibility' : 'disclosure display search filter';
-      return `site:creators.vrchat.com AI content disclosure store tags ${suffix}`;
-    },
+    queryTemplate: () => 'site:creators.vrchat.com VRChat AI content disclosure',
   },
   {
     topicKey: 'llamacpp:quantization:q4_k_m',
@@ -64,7 +61,7 @@ export const GLOSSARY_RULES: readonly GlossaryRule[] = [
     exceptionAxes: ['mixed quantization', 'Q6_K', 'KV cache', 'VRAM'],
     queryTemplate: ({ version }) => {
       const quant = version ?? 'Q4_K_M';
-      return `site:github.com/ggml-org/llama.cpp ${quant} llama-quant.cpp mixed quantization VRAM`;
+      return `site:github.com/ggml-org/llama.cpp llama.cpp ${quant} llama-quant.cpp`;
     },
   },
   {
@@ -77,8 +74,8 @@ export const GLOSSARY_RULES: readonly GlossaryRule[] = [
     exceptionAxes: ['benchmark', 'bit width', 'date', 'accuracy'],
     queryTemplate: ({ focus }) =>
       focus === 'original_paper'
-        ? 'site:arxiv.org KV cache quantization compression quality evaluation benchmark'
-        : 'KV cache quantization compression quality evaluation paper',
+        ? 'site:arxiv.org KV cache quantization accuracy'
+        : 'KV cache quantization accuracy',
   },
   {
     topicKey: 'vrchat:event:schedule',

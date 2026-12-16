@@ -65,6 +65,29 @@ test('detectTypesafeEnvConfig prefers TYPESAFE_API_KEY, supports JEV_API_KEY fal
   assert.equal(det3.apiKeyVarName, undefined);
 });
 
+function noul(probability: number) {
+  return { type: 'noul', noul: probability };
+}
+
+function jevAnswers(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    seeksInformation: noul(0.94),
+    publiclyVerifiable: noul(0.96),
+    requiresPersonalKnowledge: noul(0.03),
+    alreadyAnswered: noul(0.04),
+    referent: { type: 'choice', choice: 'c0', confidence: 0.32, probabilities: { c0: 0.86, none: 0.14 } },
+    focus: { type: 'choice', choice: 'exception', confidence: 0.88, probabilities: { exception: 0.88, official_rule: 0.12 } },
+    ...overrides,
+  };
+}
+
+function jevResponse(answers: Record<string, unknown>, inputTokens = 100): Response {
+  return new Response(
+    JSON.stringify({ model: 'jev-latest', answers, usage: { input_tokens: inputTokens, output_tokens: 10 } }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+}
+
 test('JevDecisionAdapter sends bundled /v1/systemone, never retries on 402/429, and enforces local USD budget', async () => {
   let calls = 0;
   let capturedUrl = '';
@@ -79,18 +102,7 @@ test('JevDecisionAdapter sends bundled /v1/systemone, never retries on 402/429, 
       calls++;
       capturedUrl = String(url);
       capturedBody = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      return new Response(
-        JSON.stringify({
-          model: 'jev-latest',
-          answers: {
-            route: { type: 'choice', choice: 'open_fact', confidence: 0.91, probabilities: { open_fact: 0.91, social: 0.09 } },
-            referent: { type: 'choice', choice: 'c0', confidence: 0.95, probabilities: { c0: 0.95, none: 0.05 } },
-            focus: { type: 'choice', choice: 'exception', confidence: 0.88, probabilities: { exception: 0.88, official_rule: 0.12 } },
-          },
-          usage: { input_tokens: 3000, output_tokens: 10 },
-        }),
-        { status: 200, headers: { 'content-type': 'application/json' } },
-      );
+      return jevResponse(jevAnswers(), 3000);
     },
   });
 
@@ -125,27 +137,140 @@ test('JevDecisionAdapter sends bundled /v1/systemone, never retries on 402/429, 
   assert.equal(res402.ok, false);
   if (!res402.ok) assert.equal(res402.error, 'payment_required_402');
   assert.equal(calls402, 1);
+  const retry402 = await adapter402.decide(SAMPLE_DECISION_REQ);
+  assert.equal(retry402.ok, false);
+  if (!retry402.ok) assert.equal(retry402.error, 'payment_required_402');
+  assert.equal(calls402, 1);
 
   // Invalid out-of-criteria choice label -> rejected fail-closed
   const badChoice = new JevDecisionAdapter({
     apiKey: 'ts-secret-bad',
     fetchImpl: async () =>
       new Response(
-        JSON.stringify({
-          model: 'jev-latest',
-          answers: {
-            route: { type: 'choice', choice: 'invented_route', confidence: 0.99 },
-            referent: { type: 'choice', choice: 'c9', confidence: 0.99 },
-            focus: { type: 'choice', choice: 'none', confidence: 0.99 },
-          },
-          usage: { input_tokens: 100, output_tokens: 5 },
-        }),
+        JSON.stringify({ model: 'jev-latest', answers: jevAnswers({
+          referent: { type: 'choice', choice: 'c9', confidence: 0.99, probabilities: { c9: 0.99, none: 0.01 } },
+        }), usage: { input_tokens: 100, output_tokens: 5 } }),
         { status: 200 },
       ),
   });
   const resBad = await badChoice.decide(SAMPLE_DECISION_REQ);
   assert.equal(resBad.ok, false);
   if (!resBad.ok) assert.equal(resBad.error, 'invalid_response');
+});
+
+test('機能: 返信先ではなく、公開情報で答えられる疑問かを独立判定する', async (t) => {
+  // 前提: P02 / P06 に近い日本語と、本人だけが答えられる対照を、同じ候補で用意する。
+  // もし: Jev が同じ /v1/systemone 呼び出しで各判断を返したら、
+  // ならば: 返信という形式だけで公開事実を遮断せず、特定個人に依存する問いは遮断する。
+  // 合成応答でアダプターの制御を検査する。本番 Jev の日本語精度を証明するテストではない。
+  const probes = [
+    {
+      name: 'P02: 返信内のPC版の仕様',
+      excerpt: '[M1] QuestでShow Avatar押してもPB上限超えは戻らない',
+      latest: '俺のはLinkでPC版。そっちも同じなん？',
+      override: {},
+      route: 'open_fact',
+    },
+    {
+      name: 'P02対照: 相手のPC上の観測',
+      excerpt: '[M1] QuestでShow Avatar押してもPB上限超えは戻らない',
+      latest: 'そっちのPCでは、今何本動いた？',
+      override: { requiresPersonalKnowledge: noul(0.96), publiclyVerifiable: noul(0.08) },
+      route: 'addressed_to_person',
+    },
+    {
+      name: 'P06: 以前貼られた公式情報',
+      excerpt: '[M1] PhysBones制限には公式資料がある',
+      latest: 'PhysBones制限、前に貼った公式のやつ結局どうだった？',
+      override: {},
+      route: 'open_fact',
+    },
+    {
+      name: 'P06対照: 相手しか知らない保存先',
+      excerpt: '[M1] PhysBones制限には公式資料がある',
+      latest: 'そのPhysBonesの資料、君のPCのどのフォルダに保存した？',
+      override: { requiresPersonalKnowledge: noul(0.98), publiclyVerifiable: noul(0.02) },
+      route: 'addressed_to_person',
+    },
+    {
+      name: '同じ公開事実が回答済み',
+      excerpt: '[M1] QuestのPBは上限8個と公式にある',
+      latest: 'つまりQuestのPBの上限は8個？',
+      override: { alreadyAnswered: noul(0.99) },
+      route: 'already_resolved',
+    },
+  ];
+  for (const probe of probes) {
+    await t.test(probe.name, async () => {
+      const requests: Array<{ method?: string; url: string; body: Record<string, unknown> }> = [];
+      const adapter = new JevDecisionAdapter({
+        apiKey: 'ts-atomic-test-canary',
+        fetchImpl: async (url, init) => {
+          requests.push({
+            ...(init?.method ? { method: init.method } : {}),
+            url: String(url),
+            body: JSON.parse(String(init?.body)),
+          });
+          return jevResponse(jevAnswers(probe.override));
+        },
+      });
+      const result = await adapter.decide({
+        ...SAMPLE_DECISION_REQ,
+        sanitizedExcerpt: probe.excerpt,
+        latestText: probe.latest,
+      });
+
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0]?.method, 'POST');
+      assert.equal(new URL(requests[0]!.url).pathname, '/v1/systemone');
+      const questions = requests[0]!.body.questions as Record<string, { type: string }>;
+      assert.equal(questions.route, undefined);
+      for (const question of ['seeksInformation', 'publiclyVerifiable', 'requiresPersonalKnowledge', 'alreadyAnswered']) {
+        assert.equal(questions[question]?.type, 'noul', question);
+      }
+      assert.equal(questions.referent?.type, 'choice');
+      assert.equal(questions.focus?.type, 'choice');
+      assert.equal(result.ok, true);
+      if (!result.ok) return;
+      assert.equal(result.value.route, probe.route);
+      if (probe.route === 'open_fact') {
+        assert.equal(result.value.confidence, 0.86);
+        assert.equal(result.value.secondConfidence, 0.14);
+      }
+    });
+  }
+});
+
+test('機能: 判定の欠損と候補分布の不整合を黙って採用しない', async (t) => {
+  // 前提: APIの結果が、質問した独立軸か候補一覧の契約を満たさない。
+  // もし: 判定を読み取るなら、ならば: 正常な検索許可にせず invalid_response を返す。
+  const invalidCases = [
+    { name: '公開事実軸の欠損', override: { publiclyVerifiable: undefined } },
+    { name: '個人依存軸の範囲外', override: { requiresPersonalKnowledge: noul(1.1) } },
+    {
+      name: '候補分布の未登録ラベル',
+      override: { referent: { type: 'choice', choice: 'c0', confidence: 0.99, probabilities: { c0: 0.86, c9: 0.14 } } },
+    },
+    {
+      name: '選択ラベルが候補分布の最大値でない',
+      override: { referent: { type: 'choice', choice: 'c0', confidence: 0.99, probabilities: { c0: 0.14, none: 0.86 } } },
+    },
+    {
+      name: '分布に選択ラベルがない',
+      override: { referent: { type: 'choice', choice: 'c0', confidence: 0.99, probabilities: { none: 1 } } },
+    },
+  ];
+  for (const invalid of invalidCases) {
+    await t.test(invalid.name, async () => {
+      const adapter = new JevDecisionAdapter({
+        apiKey: 'ts-invalid-evidence-test-canary',
+        fetchImpl: async () => jevResponse(jevAnswers(invalid.override)),
+      });
+      const result = await adapter.decide(SAMPLE_DECISION_REQ);
+      assert.equal(result.ok, false);
+      if (!result.ok) assert.equal(result.error, 'invalid_response');
+    });
+  }
 });
 
 test('OpenRouterFreeDecisionAdapter enforces :free model, parses strict JSON, and OpenRouterClient omits artificial max_tokens by default', async () => {
@@ -214,7 +339,6 @@ test('OpenRouterFreeDecisionAdapter enforces :free model, parses strict JSON, an
       fromFts: false,
       bodyHash: 'abc',
     },
-    deadlineMs: 1500,
   });
   assert.equal(ansRes.ok, true);
   assert.equal('max_tokens' in capturedBody, false);

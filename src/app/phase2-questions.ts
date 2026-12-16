@@ -148,7 +148,7 @@ export function createChatSearchController(
     dictRev: 'v2-2026-12-16',
     permissionEpoch: 1,
     cooldownMs: config.cooldownMs ?? 60_000,
-    deadlineMs: config.deadlineMs ?? 4_000,
+    deadlineMs: config.deadlineMs ?? 8_000,
     ftsMaxAgeMs: config.ftsMaxAgeMs ?? 7 * 24 * 60 * 60 * 1000,
     ...(config.nonMentionDailyCap !== undefined ? { nonMentionDailyCap: config.nonMentionDailyCap } : {}),
     shadowOnly: config.shadowOnly ?? false,

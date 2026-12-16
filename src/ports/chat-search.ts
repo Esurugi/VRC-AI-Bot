@@ -148,6 +148,7 @@ export type EvidenceErrorCode =
   | 'forbidden_403'
   | 'snippet_only'
   | 'ssrf_blocked'
+  | 'unexpected_source_kind'
   | 'missing_condition'
   | 'timeout'
   | 'fetch_failed';
@@ -188,7 +189,6 @@ export interface AnswerComposeRequest {
   readonly candidate: TopicCandidate;
   readonly focus: DecisionFocus;
   readonly evidence: VerifiedEvidence;
-  readonly deadlineMs: number;
 }
 
 export interface AnswerComposeResponse {
