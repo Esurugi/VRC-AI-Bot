@@ -245,7 +245,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
   }
 
   listDrafts(guildId: string, view?: DraftView): GovernanceDraftRecord[] {
-    this.revocations.reconcile();
+    const pending = this.revocations.reconcile(false, true) ?? [];
     return this.client.read((db) => {
       // Keyset pagination is stable when a new draft arrives. Fetch a body only for its own review.
       const detail = view?.kind === 'review';
@@ -258,19 +258,23 @@ export class SqliteGovernanceStore implements GovernanceStore {
         FROM governance_drafts d LEFT JOIN governance_approvals a ON a.guild_id=d.guild_id
           AND a.draft_id=d.draft_id AND a.version=d.version WHERE d.guild_id=? ${clause}`)
         .all(guildId, ...params) as (DraftRow & { approved_by: string | null })[];
-      return drafts.map((row) => ({
-        id: row.draft_id,
-        guildId: row.guild_id,
-        authorId: row.author_id,
-        version: row.version,
-        scope: row.scope,
-        expiresAt: row.expires_at_ms,
-        ...(row.revoked ? { revoked:true } : {}),
-        ...(row.has_body ? { hasBody:true } : {}),
-        ...(row.body !== null ? { body: row.body } : {}),
-        approved: row.approved_by !== null,
-        ...(row.approved_by !== null ? { approvedBy: row.approved_by } : {}),
-      }));
+      return drafts.map((row) => {
+        const revoked = row.revoked !== 0 || pending.some(k => k.guild_id === guildId &&
+          k.draft_id === row.draft_id && k.version === row.version);
+        return {
+          id: row.draft_id,
+          guildId: row.guild_id,
+          authorId: row.author_id,
+          version: row.version,
+          scope: row.scope,
+          expiresAt: row.expires_at_ms,
+          ...(revoked ? { revoked:true } : {}),
+          ...(row.has_body ? { hasBody:true } : {}),
+          ...(!revoked && row.body !== null ? { body: row.body } : {}),
+          approved: row.approved_by !== null,
+          ...(row.approved_by !== null ? { approvedBy: row.approved_by } : {}),
+        };
+      });
     });
   }
 

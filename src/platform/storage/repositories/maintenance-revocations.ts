@@ -21,6 +21,8 @@ export class MaintenancePaused extends Error {
 
 // A separate local journal can accept a denial while the main writer is busy.
 // No body, author, or permission history is stored. A committed approval is final.
+class SourceBusy extends MaintenancePaused {}
+
 export class RevocationJournal {
   private readonly path: string | undefined;
   private readonly unsaved = new Map<string, Key>();
@@ -48,7 +50,7 @@ export class RevocationJournal {
 
   // Call before reading a draft or authorizing a write. Never sleep on a
   // different SQLite writer in the Discord interaction handler.
-  reconcile(recording = false) {
+  reconcile(recording = false, reading = false): readonly Key[] | undefined {
     if (this.unreadable) throw new MaintenancePaused();
     if (!this.path) {
       this.apply([...this.unsaved.values()]);
@@ -74,6 +76,7 @@ export class RevocationJournal {
         if (!pending.length) return;
         try { this.apply(pending); }
         catch (error) {
+          if (reading && error instanceof SourceBusy) return pending;
           if (!recording) throw error;
           // The pending version is durable. A future read must finish the update.
           console.warn('[保守] 失効を保留記録に保存しました。次の照合時に反映します。');
@@ -117,7 +120,8 @@ export class RevocationJournal {
     try {
       const revoke = this.db.prepare(revokeOne);
       this.db.transaction(() => { for (const key of keys) revoke.run(key); }).immediate();
-    } catch {
+    } catch (error) {
+      if (error instanceof Database.SqliteError && error.code === 'SQLITE_BUSY') throw new SourceBusy();
       throw new MaintenancePaused();
     } finally {
       this.db.pragma('busy_timeout = ' + wait);
