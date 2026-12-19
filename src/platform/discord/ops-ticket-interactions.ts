@@ -14,7 +14,7 @@ import {
 import type { DiscordGateway } from './discord-gateway.js';
 import { ERR_DATE_FORMAT, ERR_OPERATOR_ONLY, formatLtErrorJa } from './ops-messages.js';
 import { buildAdjustModal, buildApplicantDraftModal, buildCancelModal, buildProposeModal } from './ops-modals.js';
-import { defaultProposableMonday, singleButtonRow } from './ops-ui.js';
+import { listSelectableMondays, singleButtonRow } from './ops-ui.js';
 
 const quiet = { parse: [], repliedUser: false };
 
@@ -87,8 +87,13 @@ export async function handleTicketModalTrigger(input: ButtonInteraction, env: Ti
       await env.reject('ops:ticket:propose', code, formatLtErrorJa(code, env.config));
       return true;
     }
-    const defaultDate = defaultProposableMonday(env.config, env.clock.now());
-    await input.showModal(buildProposeModal(summary.ticketId, defaultDate, env.config.maxSlotsPerMeetup, summary.proposal));
+    const dates = listSelectableMondays(env.config, env.clock.now(), 16);
+    const slot = env.tickets.suggest(resolved.ctx, dates, summary.proposal);
+    if (!slot.ok) {
+      await env.reject('ops:ticket:propose', slot.error, formatLtErrorJa(slot.error, env.config));
+      return true;
+    }
+    await input.showModal(buildProposeModal(summary.ticketId, slot.value, env.config.maxSlotsPerMeetup, summary.proposal));
     return true;
   }
   if (!summary.activeRegistration) {
@@ -119,7 +124,9 @@ export async function handleTicketApply(input: ButtonInteraction, env: TicketAct
   const ch = await env.getText(created.value);
   if (!ch || env.privateApplicant(ch, env.config, env.bot) !== env.user) {
     if (ch && typeof ch.delete === 'function') {
-      await ch.delete('Ticket initialization rollback').catch(() => undefined);
+      await ch.delete('Ticket initialization rollback').catch(() => {
+        console.warn('[LT] 申請チャンネルの初期化を取り消せませんでした。非公開設定を確認してください。');
+      });
     }
     return await env.reject('lt:apply', 'acl_verification_failed', '作成した申請チャンネルの非公開権限を確認できなかったため中断しました。Bot の権限順位を確認してください。');
   }
@@ -133,7 +140,9 @@ export async function handleTicketApply(input: ButtonInteraction, env: TicketAct
   const opened = await env.tickets.open(openCtx, {});
   if (!opened.ok) {
     if (typeof ch.delete === 'function') {
-      await ch.delete('Ticket initialization rollback').catch(() => undefined);
+      await ch.delete('Ticket initialization rollback').catch(() => {
+        console.warn('[LT] 申請チャンネルの初期化を取り消せませんでした。非公開設定を確認してください。');
+      });
     }
     return await env.reject('lt:apply', opened.error, formatLtErrorJa(opened.error, env.config));
   }
