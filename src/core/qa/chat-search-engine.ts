@@ -157,7 +157,9 @@ export class ChatSearchEngine {
     const saved = mode === 'fact' && !context.candidates.some(c => c.sourceMessageId === trigger.id)
       ? this.ports.fts.findArticle?.(trigger, startedAt, this.settings.ftsMaxAgeMs)
       : undefined;
-    const bound = saved ? { ...context, candidates: [saved.candidate], sources: [trigger],
+    const newSubject = /^(?!(?:この|その|例の|さっき|それ|あれ|これ))[ぁ-ヿ一-龠]{3,64}の(?:条件|記事|参加方法|定員|上限)/u
+      .test(sanitizeForExternal(trigger.text)) && !context.candidates.some(c => c.sourceMessageId === trigger.id);
+    const bound = saved || newSubject ? { ...context, candidates: saved ? [saved.candidate] : [], sources: [trigger],
       sanitizedExcerpt: sanitizeForExternal(trigger.text) } : context;
     const remainingMs = () => deadlineAt - this.ports.nowMs();
     const checkFreshness = (activeCandidate?: TopicCandidate): string | undefined => {

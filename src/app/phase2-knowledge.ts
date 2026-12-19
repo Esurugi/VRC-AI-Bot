@@ -33,6 +33,7 @@ export interface KnowledgeSave extends Context {
 export type KnowledgeSaveInput = KnowledgeSave;
 
 export interface KnowledgeRecall extends Context, KnowledgeConditions {
+  includeDocument?: (title: string) => boolean;
   query: string;
   mode: 'chat' | 'named' | 'research';
   destination: 'public' | 'limited';
@@ -202,6 +203,7 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     const result = empty();
     const lines: string[] = [];
     for (const row of rows) {
+      if (x.includeDocument && !x.includeDocument(row.title)) continue;
       const text = findExcerpt(row.title, row.body, patterns, x, row.fetched_at);
       if (text === undefined) continue;
       result.total++;
