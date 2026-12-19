@@ -199,7 +199,7 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
 
       if (input.customId === 'p2:gov:drafts' || input.customId.startsWith('p2:gov:page:')) {
         const after = input.customId.split(':')[3] ?? '';
-        const drafts = await config.governance.listDrafts(actor, {kind:'page',after});
+        const drafts = config.governance.listDrafts(actor, {kind:'page',after});
         const createRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
             .setCustomId('p2:gov:draft_new')
@@ -247,7 +247,8 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
 
       if (input.customId.startsWith('p2:gov:review:')) {
         const [, , , id, version] = input.customId.split(':');
-        const [draft] = await config.governance.listDrafts(actor, {
+        // Keep the local read and button registration in one turn so a revocation can invalidate it.
+        const [draft] = config.governance.listDrafts(actor, {
           kind:'review', id:id ?? '', version:Number(version),
         });
         const now = config.clock.now().getTime();

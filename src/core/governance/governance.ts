@@ -132,7 +132,7 @@ export interface GovernanceService {
   inspect(actor: GovernanceActor, target: GovernanceCaseTarget): Promise<GovernanceReply>;
   undo(actor: GovernanceActor, target: GovernanceCaseTarget): Promise<GovernanceReply>;
   revokePending(guildId: string, authorId: string): void;
-  listDrafts(actor: GovernanceActor, view?: DraftView): Promise<GovernanceDraftRecord[]>;
+  listDrafts(actor: GovernanceActor, view?: DraftView): GovernanceDraftRecord[];
   listIncidents(actor: GovernanceActor): Promise<GovernanceIncidentRecord[]>;
 }
 
@@ -442,7 +442,7 @@ export function createGovernance(options: GovernanceOptions): GovernanceService 
       return review(actor, target, true);
     },
     revokePending(guildId, authorId) { store.revokePending(guildId, authorId); },
-    async listDrafts(actor: GovernanceActor, view?: DraftView) {
+    listDrafts(actor: GovernanceActor, view?: DraftView) {
       return operator(actor) ? store.listDrafts(actor.guildId, view) : [];
     },
     async listIncidents(actor: GovernanceActor) {
