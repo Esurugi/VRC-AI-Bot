@@ -50,3 +50,21 @@ test('概要より根拠のある段落を優先し、元の文字位置を保�
   assert.match(hit[0]?.body??'',/Quest単体では Show Avatar でも上限超過分/);
   assert.doesNotMatch(hit[0]?.body ?? '', /[\ud800-\udfff]/u);
 });
+
+// VRC.02.02-02 機種自体が対象外の資料と、その機種の仕様が操作を認めない資料を区別する。
+for (const [platform, exclusion] of [
+  ['Quest', 'Quest単体用ではありません。'],
+  ['Quest', 'Quest単体には非対応です。'],
+  ['Quest', 'この資料はQuest版を対象としません。'],
+  ['PC', 'PC版は対象外です。'],
+  ['PC', 'This page does not apply to PC. '],
+] as const) {
+  test('適用外の資料を除く '+exclusion, async () => {
+    const applicable = platform + 'ではShow AvatarでもPhysBonesの上限は回避できません。';
+    const other = exclusion + 'Show AvatarでPhysBonesの上限は99個です。';
+    assert.deepEqual(await lookup([other],platform),[]);
+    const found=await lookup([applicable,other],platform);
+    assert.equal(found.length,1);
+    assert.equal(found[0]?.body,applicable);
+  });
+}
