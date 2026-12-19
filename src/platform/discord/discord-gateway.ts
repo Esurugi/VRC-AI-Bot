@@ -6,6 +6,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  Partials,
   TextChannel,
   NewsChannel,
   ThreadChannel,
@@ -96,7 +97,8 @@ export class DiscordGatewayImpl implements DiscordGateway {
       ? [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
       : [GatewayIntentBits.Guilds];
 
-    this.client = new Client({ intents });
+    // Recovered context was fetched uncached. Edit/delete packets must still reach the controller.
+    this.client = new Client({ intents, partials: config.phase2Enabled ? [Partials.Message] : [] });
 
     this.client.once(Events.ClientReady, () => {
       this.ready = true;

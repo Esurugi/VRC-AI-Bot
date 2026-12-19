@@ -398,7 +398,7 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
         return Boolean(permissions?.has(PermissionFlagsBits.ViewChannel) && permissions.has(send));
       },
       onTrace(trace) {
-        if (/^(?:persona_|answer_|decision_)/u.test(trace.why)) {
+        if (/^(?:persona_|answer_|decision_|search_|read_)/u.test(trace.why)) {
           const reason = trace.why.match(/rate_limited|budget_exhausted|config_missing|disabled|timeout|payment_required/u)?.[0];
           logger.warn('[雑談] ' + (reason ?? 'unavailable') + '。設定と利用枠を確認してください。運営は継続します。');
         }

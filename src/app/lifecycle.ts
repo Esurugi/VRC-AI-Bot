@@ -35,9 +35,9 @@ export async function start(runtime: Runtime) {
 
   function track(task: () => Promise<void>) {
     if (stopping) return;
-    const job = Promise.resolve()
-      .then(task)
-      .catch(() => console.error('Ops task failed'));
+    // Capture the visibility and version at receipt, before an immediately following
+    // permission/update event can change the cached view of the message.
+    const job = (async () => task())().catch(() => console.error('Ops task failed'));
     jobs.add(job);
     void job.then(() => jobs.delete(job));
   }

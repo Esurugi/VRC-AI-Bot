@@ -31,7 +31,7 @@ export function eventFromMessage(m: Message, botId: string, now: number, visibil
     ...(meta.isThread ? { threadId: m.channelId } : {}),
     ...(meta.parentId ? { parentChannelId: meta.parentId } : {}),
     ...(replyTo ? { replyTo } : {}),
-    mentionsBot: mentioned || threadAddress,
+    mentionsBot: mentioned || (threadAddress && !targets.some(match => match[1] !== botId)),
     replyToBot: Boolean(replyTo && m.mentions?.repliedUser?.id === botId),
     directedToOther: targets.some(match => match[1] !== botId) ||
       Boolean(replyTo && m.mentions?.repliedUser && m.mentions.repliedUser.id !== botId &&

@@ -127,16 +127,24 @@ export function bindConversationCandidates(
   // A missing reference must not silently bind to an unrelated nearby exchange.
   if (!trigger.replyTo && continuesTopic(trigger)) {
     for (const e of [...sameScope].sort((a, b) => b.at - a.at).slice(0, CONTEXT_LIMIT)) {
-      if (isBoundary(e)) break;
+      if (isBoundary(e)) {
+        if (!e.directedToOther && subjectKeys(e).length && !/(?:解決|揃った)/u.test(e.text)) orderedSources.push(e);
+        break;
+      }
       if (e.directedToOther) continue;
       if (asksAbout.size && !subjectKeys(e).some(key => asksAbout.has(key))) continue;
       orderedSources.push(e);
     }
   }
 
-  const explicitPlatformOverride = orderedSources
-    .filter(e => e.authorId === trigger.authorId)
-    .map(e => detectExplicitPlatform(e.text)).find(p => p !== undefined);
+  const correction = [...sameScope].sort((a,b) => b.at - a.at).find(e => {
+    if (e.authorId !== trigger.authorId || e.directedToOther || !/(?:訂正|ごめん|じゃなく|ではなく)/u.test(e.text)) return false;
+    const anchor = orderedSources.find(m => m !== trigger && subjectKeys(m).length);
+    return (!anchor || e.at >= anchor.at) && Boolean(detectExplicitPlatform(e.text));
+  });
+  if (correction && !orderedSources.includes(correction)) orderedSources.push(correction);
+  const explicitPlatformOverride = detectExplicitPlatform(trigger.text) ??
+    (correction ? detectExplicitPlatform(correction.text) : undefined);
   const drafts: ExtractedTopicDraft[] = [];
   const seenBaseKeys = new Set<string>();
 
@@ -171,7 +179,7 @@ export function bindConversationCandidates(
   }
 
   const sources = orderedSources.filter(e => e === trigger || e.authorId === trigger.authorId ||
-    e.self || e.id === trigger.replyTo || drafts.some(d => d.sourceMessageId === e.id) ||
+    e.self || e === correction || e.id === trigger.replyTo || drafts.some(d => d.sourceMessageId === e.id) ||
     (asksAbout.size > 0 && subjectKeys(e).some(key => asksAbout.has(key))));
   const excerptEvents = sources.slice(0, 4).sort((a, b) => a.at - b.at);
   const sanitizedExcerpt = excerptEvents
@@ -196,11 +204,12 @@ export function detectHumanResolution(
 ): boolean {
   if (followup.authorClass !== 'human' || followup.deleted) return false;
   if (!sameConversationContainer(sourceEvent, followup)) return false;
-  if (/(?:自己解決|解決した|わかったよ|もう大丈夫)/u.test(followup.text)) return true;
+  if (/(?:自己解決|解決した|解決しました|わかったよ|もう大丈夫)/u.test(followup.text) &&
+      (followup.authorId === sourceEvent.authorId || followup.replyTo === sourceEvent.id)) return true;
   if (followup.authorId === sourceEvent.authorId) return false;
   if (isShortBackchannel(followup.text)) return false;
   const text = sanitizeForExternal(followup.text);
-  if (text.length < 8) return false;
+  if (text.length < 2) return false;
 
   const repliesToSource = followup.replyTo === sourceEvent.id;
   const sharesTopic = extractTopicsFromText(text, followup.id, { allowPbWithoutVrchat: true }).some(
@@ -209,7 +218,8 @@ export function detectHumanResolution(
   );
   const hasAnswerTone = SUBSTANTIVE_ANSWER_RE.test(text);
 
-  if (repliesToSource && (hasAnswerTone || sharesTopic || !/[？?]$/u.test(text))) {
+  if (repliesToSource && (hasAnswerTone || (!/[？?]$/u.test(text) &&
+      (sharesTopic || /(?:\d+(?:個|本|人|名)|戻らない|動かない|できる|できない)/u.test(text))))) {
     return true;
   }
   return sharesTopic && hasAnswerTone;
@@ -223,6 +233,7 @@ export function detectTopicShift(
   if (followup.authorClass !== 'human' || followup.deleted) return false;
   if (!sameConversationContainer(sourceEvent, followup)) return false;
   if (isShortBackchannel(followup.text)) return false;
+  if (followup.authorId === sourceEvent.authorId && /(?:訂正|じゃなく|ではなく)/u.test(followup.text)) return true;
   if (followup.replyTo === sourceEvent.id) return false;
 
   if (isBoundary(followup)) return true;

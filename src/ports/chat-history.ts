@@ -1,7 +1,8 @@
 import type { ChatEvent } from './chat-search.js';
 
 export interface PublicObservations {
-  remember(event: ChatEvent): void;
+  /** False when the optional observation could not be stored immediately. */
+  remember(event: ChatEvent): boolean | void;
   hasRecent(guild: string, channel: string, since: number, before: number): boolean;
   matches(event: ChatEvent): boolean;
   recentChannels(guild: string): readonly string[];

@@ -229,7 +229,10 @@ export class ChatSearchEngine {
 
       const tPub = this.ports.nowMs();
       calls.D++;
-      const pubOut = await this.ports.publish.publish(payload, { deadlineMs: Math.max(50, remainingMs()) });
+      const pubOut = await this.ports.publish.publish(payload, {
+        deadlineMs: Math.max(50, remainingMs()),
+        current: () => !checkFreshness(activeCandidate),
+      });
       stageLatencyMs.publish = this.ports.nowMs() - tPub;
 
       if (pubOut.status === 'sent') {

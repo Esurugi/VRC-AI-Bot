@@ -46,7 +46,8 @@ export function continuesTopic(event: ChatEvent): boolean {
 }
 
 export function conversationRequest(trigger: ChatEvent, context: readonly ChatEvent[]): ChatPersonaRequest {
-  const history = context.filter(e => e.id !== trigger.id && e.authorClass === 'human')
+  const history = context.filter(e => !greeting.test(cleanUtterance(trigger)) &&
+      e.id !== trigger.id && e.authorClass === 'human')
     .map(e => ({
       role: 'user' as const, content: cleanUtterance(e), timestamp: new Date(e.at).toISOString(),
     }));

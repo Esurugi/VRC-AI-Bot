@@ -244,6 +244,7 @@ export interface PublishReservationStore {
     cooldownMs: number,
     nonMentionDailyCap?: number,
   ): PublishReserveStatus;
+  isClarification?(guildId: string, channelId: string, reference: string): boolean;
   markSent(key: PublishReservationKey, messageId: string, nowMs: number, cooldownMs: number): void;
   markUncertain(key: PublishReservationKey, nowMs: number): void;
   markCancelled(key: PublishReservationKey, nowMs: number): void;
@@ -277,7 +278,7 @@ export type DiscordPublishOutcome =
   | { readonly status: 'failed'; readonly reason: string; readonly latencyMs: number };
 
 export interface DiscordPublishPort {
-  publish(payload: DiscordPublishPayload, options: { readonly deadlineMs: number }): Promise<DiscordPublishOutcome>;
+  publish(payload: DiscordPublishPayload, options: { readonly deadlineMs: number; readonly current?: () => boolean }): Promise<DiscordPublishOutcome>;
 }
 
 export interface ChatSearchTrace {

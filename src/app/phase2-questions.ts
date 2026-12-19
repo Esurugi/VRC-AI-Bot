@@ -83,6 +83,7 @@ export function createChatSearchController(
   const historyByContainer = new Map<string, ChatEvent[]>();
   const parentByChannelId = new Map<string, string>();
   const messageVersionById = new Map<string, { version: number; deleted: boolean }>();
+  const restrictions = new Map<string, { from: number; until: number }>();
   const forcedNonPublicChannels = new Map<string, ChatVisibility>();
   const seenMessageIds = new Set<string>();
 
@@ -175,7 +176,9 @@ export function createChatSearchController(
       const list = historyByContainer.get(getContainerKey(gId, chId, thId)) ?? [];
       const src = list.find((e) => e.id === sourceMessageId);
       const srcAt = src?.at ?? 0;
-      const followupsAfterSource = list.filter((e) => e.id !== sourceMessageId && e.at > srcAt);
+      const index = list.findIndex(e => e.id === sourceMessageId);
+      const followupsAfterSource = list.filter((e, i) => e.id !== sourceMessageId &&
+        (e.at > srcAt || (e.at === srcAt && i > index)));
       return {
         visibility,
         history: list,
@@ -185,7 +188,7 @@ export function createChatSearchController(
       };
     },
     publish: {
-      publish: async (payload) => {
+      publish: async (payload, options) => {
         const started = config.now();
         const split = splitMessage(payload.content);
         if (!split.ok || !payload.content.trim()) {
@@ -194,7 +197,7 @@ export function createChatSearchController(
         let lastMessageId = '';
         let sentChunks = 0;
         for (const chunk of split.value.chunks) {
-          if (closed || resolveCurrentVisibility(guildId, payload.channelId) !== 'public' ||
+          if (closed || options.current?.() === false || resolveCurrentVisibility(guildId, payload.channelId) !== 'public' ||
               config.canSend?.(payload.channelId) === false) {
             return { status: sentChunks > 0 ? 'uncertain' : 'failed', reason: 'visibility_revoked', latencyMs: 0 };
           }
@@ -230,6 +233,12 @@ export function createChatSearchController(
     const meta = getThreadMeta(m);
     if (!isAllowedChannel(m.channelId, meta.parentId)) return;
     const received = config.now();
+    // A message created before a public transition may still be queued by the gateway.
+    const published = m.createdTimestamp ?? received;
+    for (const channel of [m.channelId, meta.parentId]) {
+      const window = channel && restrictions.get(channel);
+      if (window && published >= window.from && published <= window.until) return;
+    }
     if (m.createdTimestamp !== undefined && (m.createdTimestamp < startedAt ||
         received - m.createdTimestamp >= engineSettings.deadlineMs)) return;
     if (seenMessageIds.size >= 2048) {
@@ -247,7 +256,7 @@ export function createChatSearchController(
       config.now() < event.at + engineSettings.deadlineMs;
     if (visibility === 'public' && event.text.trim() && (event.authorClass === 'human' || event.self)) {
       pushHistory(event);
-      if (!m.editedTimestamp) config.observations?.remember(event);
+      if (!m.editedTimestamp && config.observations?.remember(event) === false) return;
     }
     if (event.authorClass !== 'human') return;
     if (event.replyTo && !event.replyToBot && visibility === 'public' && typeof m.fetchReference === 'function') {
@@ -266,9 +275,11 @@ export function createChatSearchController(
     const directed = event.mentionsBot || event.replyToBot;
     const questionKey = key + ':' + event.authorId;
     const last = clarifications.get(questionKey);
-    if (directed && last && received - last.at <= CONTEXT_AGE_MS &&
-        (event.replyTo === last.id || event.replyToBot || /(?:それ|そこ|その|これ|あれ|さっき|どっち|どちら|どの話)/u.test(event.text))) {
-      event = { ...event, clarificationPending: true };
+    if (directed && visibility === 'public') {
+      const sameQuestion = event.replyTo
+        ? event.replyTo === last?.id || config.reservations.isClarification?.(guildId, m.channelId, event.replyTo)
+        : last && received - last.at <= CONTEXT_AGE_MS && /(?:それ|そこ|その|これ|あれ|さっき|どっち|どちら|どの話)/u.test(event.text);
+      if (sameQuestion) event = { ...event, clarificationPending: true };
     }
 
     // Enforce visibility gate BEFORE beforeMentionSearch (never run external fetch or reply in unknown/lt_private/dm/forced-non-public)
@@ -305,7 +316,9 @@ export function createChatSearchController(
 
     if (!stillCurrent()) return;
     const current = historyByContainer.get(key) ?? [];
-    const needsHistory = current.every(e => e.id === event.id || isShortBackchannel(e.text));
+    const needsHistory = event.replyTo
+      ? !current.some(e => e.id === event.replyTo)
+      : current.every(e => e.id === event.id || isShortBackchannel(e.text) || /(?:訂正|じゃなく|ごめん)/u.test(e.text));
     if (visibility === 'public' && directed && needsHistory) {
       const restored = await recoverContext(event, m, botId, startedAt, config.observations);
       if (!stillCurrent() || historyByContainer.get(key) !== current) return;
@@ -370,9 +383,17 @@ export function createChatSearchController(
     if (targetGuildId !== guildId) return;
     const vis = config.resolveVisibility(guildId, channelId);
     if (vis !== 'public') {
+      const previous = restrictions.get(channelId);
+      const now = config.now();
+      const from = previous && now - previous.until <= engineSettings.deadlineMs ? previous.from : now;
+      setBoundedMap(restrictions, channelId, { from, until: Infinity }, MAX_TRACKED_CHANNELS);
       setBoundedMap(forcedNonPublicChannels, channelId, vis, MAX_TRACKED_CHANNELS);
       purgeChannelHistory(channelId);
     } else {
+      const window = restrictions.get(channelId);
+      if (window && forcedNonPublicChannels.has(channelId)) {
+        restrictions.set(channelId, { from: window.from, until: config.now() });
+      }
       forcedNonPublicChannels.delete(channelId);
     }
   }
@@ -390,20 +411,12 @@ export function createChatSearchController(
     // Arrival can lag behind publication. Revoke every retained place, including those
     // that appear expired now but were fresh when an in-flight question was posted.
     const recent = config.observations?.recentChannels(guildId) ?? [];
-    const trackedIds = new Set([...forcedNonPublicChannels.keys(), ...recent]);
+    const trackedIds = new Set([...allowed, ...forcedNonPublicChannels.keys(), ...recent]);
     for (const list of historyByContainer.values()) {
       const sample = list[0];
       if (sample) trackedIds.add(sample.channelId);
     }
-    for (const chId of trackedIds) {
-      const vis = config.resolveVisibility(guildId, chId);
-      if (vis !== 'public') {
-        setBoundedMap(forcedNonPublicChannels, chId, vis, MAX_TRACKED_CHANNELS);
-        purgeChannelHistory(chId);
-      } else {
-        forcedNonPublicChannels.delete(chId);
-      }
-    }
+    for (const chId of trackedIds) channelVisibilityChanged(guildId, chId);
   }
 
   return {
@@ -420,6 +433,7 @@ export function createChatSearchController(
       historyByContainer.clear();
       parentByChannelId.clear();
       messageVersionById.clear();
+      restrictions.clear();
       forcedNonPublicChannels.clear();
       seenMessageIds.clear();
     },

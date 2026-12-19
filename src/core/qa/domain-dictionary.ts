@@ -105,7 +105,8 @@ export function sanitizeForExternal(text: string): string {
     .trim();
 }
 
-export function detectExplicitPlatform(text: string): 'PC' | 'Quest' | undefined {
+export function detectExplicitPlatform(raw: string): 'PC' | 'Quest' | undefined {
+  const text = raw.split(/(?:じゃなく(?:て)?|ではなく(?:て)?|でなく(?:て)?)/u).at(-1) ?? raw;
   if (/(?:linkでpc|\bpc\b|pc版|pcvr|デスクトップ版|pcにつない|pc接続)/iu.test(text)) {
     return 'PC';
   }

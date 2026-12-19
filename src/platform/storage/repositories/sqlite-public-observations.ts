@@ -26,8 +26,23 @@ export function publicObservations(client: SqliteClient, lifetimeMs: number): Pu
   return {
     remember(e) {
       if (e.visibility !== 'public' || e.deleted || e.isEdit || (e.authorClass !== 'human' && !e.self)) return;
-      prune.run(e.at - lifetimeMs);
-      insert.run(e.guildId, e.channelId, e.parentChannelId ?? null, e.id, e.at, fingerprint(e));
+      // Do not let optional chat writes inherit SQLite's multi-second busy wait.
+      // This block is synchronous. Restore the operations connection before yielding.
+      const wait = db.pragma('busy_timeout', { simple:true });
+      try {
+        db.pragma('busy_timeout = 0');
+        prune.run(e.at - lifetimeMs);
+        insert.run(e.guildId, e.channelId, e.parentChannelId ?? null, e.id, e.at, fingerprint(e));
+        return true;
+      } catch (error) {
+        if (error instanceof Error && 'code' in error && error.code === 'SQLITE_BUSY') {
+          console.warn('[雑談] 履歴の保存が競合したため、この投稿を見送りました。');
+          return false;
+        }
+        throw error;
+      } finally {
+        db.pragma('busy_timeout = ' + Number(wait));
+      }
     },
     hasRecent: (guild, channel, since, before) => Boolean(recent.get(guild, channel, since, before)),
     matches: e => e.visibility === 'public' && Boolean(known.get(e.guildId, e.channelId, e.id, fingerprint(e))),
