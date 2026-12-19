@@ -7,7 +7,7 @@ export function termPattern(term: string): RegExp {
   return new RegExp(left + escaped + right, 'iu');
 }
 
-const pc = /\b(?:pc(?:vr)?|windows|(?:quest\s+)?(?:air\s*)?link)\b|デスクトップ/iu;
+const pc = /\b(?:pc(?:vr)?|windows|(?:quest\s*)?(?:air\s*)?link)\b|デスクトップ/iu;
 const mobile = /\bquest\b(?!\s*(?:air\s*)?link)|\bandroid\b|\bmobile\b|モバイル/iu;
 const rule = /上限|制限|条件|例外|無効|脚注|limit|disabled|cannot|however|except|maximum|VRAM/iu;
 
@@ -63,7 +63,10 @@ export function findExcerpt(title: string, body: string, patterns: readonly RegE
       continue;
     }
     for (let pos = 0; pos < run.length; pos += width / 2) {
-      const text = safeSlice(run, pos, pos + width);
+      // Avoid ending a quotation between a number and its qualification.
+      const tail = run.slice(pos + width, pos + width + 120);
+      const end = tail.search(/[。！？\n]/u);
+      const text = safeSlice(run, pos, pos + width + (end < 0 ? 0 : end));
       if (device && !device.test(text)) continue;
       if (variant && !variant.test(text)) continue;
       const matches = patterns.filter(pattern => pattern.test(text)).length;

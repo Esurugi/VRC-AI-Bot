@@ -6,40 +6,63 @@ import type { KnowledgeService } from './phase2-knowledge.js';
 
 import { articleSubject } from '../core/qa/article-subject.js';
 
+// Keep the condition together with the event that owns it. A heading in the
+// body may narrow the article's title to another event or to an ancillary service.
 function supports(name: string, intent: string, text: string) {
-  // Work on whole sentences. A 480-character window can cut off a negation or a later correction.
-  const revision = Math.max(text.lastIndexOf('訂正'), text.lastIndexOf('修正：'));
-  const source = revision < 0 ? text : text.slice(revision);
-  if (revision >= 0 && /(?:上限|定員|人数|何人)/u.test(intent)) {
-    if (!text.includes(name) || /未定|取消|取り消|不明|撤回|[?？]/u.test(source)) return;
-    if (/^訂正[：:、\s]*正しくは\s*[0-9０-９]+\s*(人|名)です[。\s]*$/u.test(source)) return source;
-  }
-  const sentences = source.split(/[。！\n]|(?<=[?？])/u).map(s => s.trim()).filter(Boolean);
+  const capacityQuestion = /(?:上限|定員|人数|何人|何名)/u.test(intent);
+  const sentences = text.split(/[。！\n]|(?<=[?？])/u).map(s => s.trim()).filter(Boolean);
+  let subject: 'title' | 'named' | 'other' = 'title';
   let previous = '';
-  for (const line of sentences) {
-    const direct = line.startsWith(name);
-    const heading = !previous || (previous.startsWith(name)
-      && /^(?:は|では|について|の案内)/u.test(previous.slice(name.length)));
-    const labeled = /^(?:参加(?:定員|人数|条件|費|方法)|開催日)/u.test(line);
-    const adjacent = labeled || (heading && /^(?:受付|定員|募集|料金|開催)/u.test(line));
-    const quote = direct || !previous || (labeled && !heading) ? line : previous + '。' + line;
-    previous = line;
-    if ((!direct && !adjacent) || quote.length > 480) continue;
-    if (/(?:送迎|見学|別館|別室|バス|だったが|スタッフ|講師|運営|昨年|前回|別会場|未定|記載なし|不明|ではな|ではありま|じゃな|取消|変更前|[?？])/u.test(quote)) continue;
-    const condition = (direct ? line.slice(name.length) : line).trim();
-    if (!/^(?:の|は|では|について|参加|受付|定員|募集|料金|開催|日時)/u.test(condition)) continue;
-    const capacity = /^(?:の|は|では|について、)?(?:参加者の?|参加人数の?|参加|参加枠の?|募集の?|受付の?)?(?:定員の?上限|定員|上限|募集人数|人数制限|の上限)(?:は|が|を|：|:|に)?\s*[0-9０-９]+\s*(?:名|人)/u.test(condition);
-    if (/(?:上限|定員|人数|何人)/u.test(intent)) {
-      if (capacity) return quote;
-    } else if (/(?:参加費|料金)/u.test(intent)) {
-      if (/(?:料金|参加費).{0,10}(?:無料|[0-9０-９,]+円)/u.test(line)) return quote;
-    } else if (/(?:開催日|日時)/u.test(intent)) {
-      if (/(?:開催|日時).{0,16}\d+(?:月|日|時)/u.test(line)) return quote;
-    } else if (intent === '参加方法') {
-      if (/(?:参加方法|参加するには|申込|申し込)/u.test(line)) return quote;
-    } else if (capacity || /(?:参加条件|必要|対象者)/u.test(line)) return quote;
+  let selected: string | undefined;
+  let ambiguous = false;
+  let correcting = false;
+  for (const sentence of sentences) {
+    const direct = sentence.startsWith(name) && /^(?:の|は|で|について|[：:])/u.test(sentence.slice(name.length));
+    const topic = (direct ? sentence.slice(name.length) : sentence).trim();
+    if (direct) subject = 'named';
+    if ((!direct && (sentence.includes(name) || /^(?:【|\[|#)/u.test(sentence))) ||
+        (!direct && /(?:の案内|の概要|体験会|観測会|講習会|説明会|イベント|教室|別会場|別館|ツアー)/u.test(sentence)) ||
+        /(?:送迎|見学|別館|別室|バス|スタッフ|講師|運営|懇親会|別会場)/u.test(topic) ||
+        (!direct && /(?:別の|他の)(?:会|催|行事)/u.test(sentence))) {
+      subject = 'other';
+      previous = '';
+      continue;
+    }
+    if (subject === 'other') continue;
+    const revision = /(?:訂正|修正|変更|更新|撤回|取消|取り消|現在は|正しくは|改定)/u.test(topic);
+    if (revision) {
+      correcting = Boolean(selected) || direct || correcting;
+      selected = undefined;
+      ambiguous = false;
+      previous = '';
+    }
+    const inconsistent = /(?:誤り|誤記|調整中|未確定|ではありません|だったが|昨年|前回|未定|記載なし|不明|ではな|ではありま|じゃな|取消|取り消|撤回|変更前|後日|[?？])/u.test(topic);
+    if (inconsistent || sentence.length > 480) {
+      if (revision || /(?:上限|定員|人数|参加費|料金|条件|参加方法|日時|誤り|ではあり|ではな|訂正)/u.test(topic)) selected = undefined;
+      previous = '';
+      continue;
+    }
+    // The original sentence is the evidence. Never promote an old value by
+    // cutting off a later correction or the negative end of a sentence.
+    const field = topic.replace(/^(?:訂正|修正|変更後|更新後|改定後|現在)(?:の|は|[：:、]\s*)?/u, '').replace(/^(?:の|は|では|について、|[：:])\s*/u, '');
+    const count = /^(?:参加者の?|参加人数の?|参加|参加枠の?|募集の?|受付の?)?(?:定員の?上限|定員|上限|募集人数|人数制限|の上限)(?:は|が|を|：|:|に)?\s*[0-9０-９]+\s*(?:名|人)/u.test(field);
+    const amendedCount = correcting && /^(?:(?:訂正|修正)[：:、\s]*)?(?:現在は|正しくは|変更後は)?\s*[0-9０-９]+\s*(?:名|人)(?:です|に変更|に修正|に更新|になりました)?$/u.test(field);
+    const supported = capacityQuestion ? count || amendedCount
+      : /(?:参加費|料金|費用)/u.test(intent) ? /^(?:料金|参加費|費用)(?:は|が|：|:)?\s*(?:無料|[0-9０-９,]+円)/u.test(field)
+      : /(?:開催日|日時)/u.test(intent) ? /^(?:開催|日時).{0,16}\d+(?:月|日|時)/u.test(field)
+      : intent === '締切' ? /^締切.{0,10}\d+(?:月|日|時)/u.test(field)
+      : intent === '参加方法' ? /^(?:参加方法|参加するには|申込|申し込)/u.test(field)
+      : count || amendedCount || /^(?:参加条件|必要|対象者)/u.test(field);
+    const labeled = /^(?:参加(?:定員|人数|条件|費|方法)|開催日)/u.test(field);
+    if (supported && (direct || !previous || labeled || previous.startsWith(name) || correcting)) {
+      const quote = direct || !previous || !previous.startsWith(name) ? sentence : previous + '。' + sentence;
+      if (selected && selected !== quote && !correcting) ambiguous = true;
+      selected = quote.length <= 480 ? quote : sentence;
+      correcting = false;
+    }
+    previous = sentence;
   }
-  return;
+  return ambiguous ? undefined : selected;
 }
 
 export function matchPublicArticle(knowledge: KnowledgeService, event: ChatEvent, now: number, maxAge: number):

@@ -107,7 +107,7 @@ export async function acquireVerifiedEvidence(
     return (
       Number.isFinite(age) &&
       age >= 0 &&
-      age <= params.ftsMaxAgeMs &&
+      (age <= params.ftsMaxAgeMs || h.isCurrent?.(params.nowMs())) &&
       isSafeHttpsUrl(h.url) &&
       h.body.trim().length > 0 &&
       h.footnotes.length > 0

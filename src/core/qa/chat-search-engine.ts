@@ -395,8 +395,8 @@ export class ChatSearchEngine {
     );
     compiledQueryStr = compiled.query;
 
-    const questionPlatform = /\bquest\s*(?:air\s*)?link\b/iu.test(trigger.text.split(/(?:じゃなく|ではなく|でなく)/u).at(-1)!)
-      ? 'PC' : bound.explicitPlatformOverride;
+    const questionPlatform = /\bquest\s*(?:air\s*)?link\b/iu.test(trigger.text.split(/(?:じゃな[くい]|ではな[くい]|でなく)/u).at(-1)!)
+      ? 'PC' : bound.explicitPlatformOverride ?? (/\bQuest\b/iu.test(compiled.query) ? 'Quest' : undefined);
     const evOut = await acquireVerifiedEvidence({
       ...(saved ? { saved: saved.evidence } : {}),
       ...(questionPlatform ? { questionPlatform } : {}),
