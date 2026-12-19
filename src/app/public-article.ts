@@ -44,7 +44,7 @@ function supports(name: string, intent: string, text: string) {
       ambiguous = false;
       previous = '';
     }
-    const inconsistent = /(?:誤り|誤記|調整中|未確定|ではありません|だったが|昨年|前回|未定|記載なし|不明|ではな|ではありま|じゃな|取消|取り消|撤回|変更前|後日|[?？])/u.test(topic);
+    const inconsistent = /(?:誤り|誤記|間違|誤って|正しくな|無効|ミス|破棄|調整中|未確定|ではありません|だったが|昨年|前回|未定|記載なし|不明|ではな|ではありま|じゃな|取消|取り消|撤回|変更前|後日|[?？])/u.test(topic);
     if (inconsistent || sentence.length > 480) {
       selected = undefined;
       previous = '';
@@ -60,7 +60,7 @@ function supports(name: string, intent: string, text: string) {
       : /(?:開催日|日時)/u.test(intent) ? /^(?:開催|日時).{0,16}\d+(?:月|日|時)/u.test(field)
       : intent === '締切' ? /^締切.{0,10}\d+(?:月|日|時)/u.test(field)
       : intent === '参加方法' ? /^(?:参加方法|参加するには|申込|申し込).*[^\s:：]$/u.test(field)
-      : count || amendedCount || /^(?:参加条件|必要|対象者)/u.test(field);
+      : count || amendedCount || /^(?:参加条件|必要|対象者)(?:は|が|:|：)?[^\s:：はが]/u.test(field);
     if (selected && capacityQuestion && quantified && !supported) ambiguous = true;
     const labeled = /^(?:参加(?:定員|人数|条件|費|方法)|開催日)/u.test(field);
     if (supported && (direct || selected || !previous || labeled || previous.startsWith(name) || correcting)) {

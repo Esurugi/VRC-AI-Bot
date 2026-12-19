@@ -207,6 +207,7 @@ export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort
         ...(platform ? { platform } : {}),
         ...(version ? { version } : {}),
         accept(text, fetchedAt) {
+          if (/physbones/iu.test(query) && !/physbones|show\s+avatar|揺れ物|\bPB\b/iu.test(text)) return false;
           if (platform && /(?:人数|会場|来場者|講演|勉強会|大会|発表会|参加者|駐車場|写真の保存).{0,16}(?:上限|制限|定員)/u.test(text)) return false;
           const age = nowMs - Date.parse(fetchedAt);
           return age >= 0 && age <= maxAgeMs && extractConditionFootnotes(text).length > 0;
