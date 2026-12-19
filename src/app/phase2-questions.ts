@@ -380,7 +380,9 @@ export function createChatSearchController(
 
   function guildRolesChanged(targetGuildId: string): void {
     if (targetGuildId !== guildId) return;
-    const trackedIds = new Set<string>(forcedNonPublicChannels.keys());
+    // Before the first new message only the durable observations know which rooms to recheck.
+    const recent = config.observations?.recentChannels(guildId, config.now() - CONTEXT_AGE_MS) ?? [];
+    const trackedIds = new Set([...forcedNonPublicChannels.keys(), ...recent]);
     for (const list of historyByContainer.values()) {
       const sample = list[0];
       if (sample) trackedIds.add(sample.channelId);

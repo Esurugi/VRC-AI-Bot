@@ -19,6 +19,8 @@ export function publicObservations(client: SqliteClient, lifetimeMs: number): Pu
     AND observed_at>=? AND observed_at<? LIMIT 1`);
   const known = db.prepare(`SELECT 1 FROM chat_public_observations WHERE guild_id=? AND channel_id=?
     AND message_id=? AND fingerprint=?`);
+  const places = db.prepare(`SELECT DISTINCT channel_id FROM chat_public_observations
+    WHERE guild_id=? AND observed_at>=?`).pluck();
   const dropPlace = db.prepare('DELETE FROM chat_public_observations WHERE guild_id=? AND (channel_id=? OR parent_id=?)');
   const forget = db.prepare('DELETE FROM chat_public_observations WHERE guild_id=? AND message_id=?');
   return {
@@ -29,6 +31,7 @@ export function publicObservations(client: SqliteClient, lifetimeMs: number): Pu
     },
     hasRecent: (guild, channel, since, before) => Boolean(recent.get(guild, channel, since, before)),
     matches: e => e.visibility === 'public' && Boolean(known.get(e.guildId, e.channelId, e.id, fingerprint(e))),
+    recentChannels: (guild, since) => places.all(guild, since) as string[],
     invalidate: (guild, channel) => { dropPlace.run(guild, channel, channel); },
     forget: (guild, id) => { forget.run(guild, id); },
   };
