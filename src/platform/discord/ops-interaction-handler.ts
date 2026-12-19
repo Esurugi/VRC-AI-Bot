@@ -190,10 +190,13 @@ export function createHandler(
       isOperator, getText, privateApplicant, resolvePrivateTicket, replyNow, reject,
     };
 
+    let review: ReturnType<Phase2GovernanceUiHandler['watchAccess']> | undefined;
     try {
       if ((isBtn || isSelect) && input.message.author.id !== bot) {
         return await reject('component', 'foreign_message', 'Bot 以外のメッセージからの操作は受け付けられません。');
       }
+
+      if ((isBtn || isModal) && phase2Ui?.canHandle(input.customId)) review = phase2Ui.watchAccess(input);
 
       // ---- Modal-opening interactions MUST call showModal() before deferReply() ----
       if (isBtn && phase2Ui && await phase2Ui.handleModalTrigger(input)) return;
@@ -222,6 +225,11 @@ export function createHandler(
 
       // ---- Standard Ephemeral interactions ----
       await input.deferReply({ flags: MessageFlags.Ephemeral });
+
+      if (review && !review.valid) {
+        await input.editReply({ content: 'この操作は Phase 2 保守・審査ロールを持つ運営メンバーのみ実行できます。', allowedMentions: quiet });
+        return;
+      }
 
       const executeDateAction = async (action: Exclude<DateMenuAction, 'meetup'>, date: IsoDate) => {
         switch (action) {
@@ -408,6 +416,8 @@ export function createHandler(
       } else {
         await input.reply({ content: fallback, flags: MessageFlags.Ephemeral, allowedMentions: quiet }).catch(() => undefined);
       }
+    } finally {
+      review?.close();
     }
   };
 }

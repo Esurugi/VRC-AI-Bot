@@ -15,6 +15,7 @@ import type { Clock, GuildId } from '../../shared/types.js';
 const QUIET = { parse: [] as [], repliedUser: false };
 
 export interface Phase2GovernanceUiHandler {
+  watchAccess(input: ButtonInteraction | ModalSubmitInteraction): { valid: boolean; close(): void };
   canHandle(customId: string): boolean;
   handleModalTrigger(input: ButtonInteraction): Promise<boolean>;
   handleButton(input: ButtonInteraction): Promise<void>;
@@ -111,22 +112,35 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
   const confirmations = new Map<string, {
     actor: string; author: string; id: string; version: number; body: string; expiresAt: number; ready: boolean;
   }>();
+  // Track operations before the first Discord await, including drafts not yet in the database.
+  const pending = new Set<{ user: string; valid: boolean }>();
+  function invalidate(user: string) {
+    for (const entry of pending) if (entry.user === user) entry.valid = false;
+    for (const [key, entry] of confirmations) {
+      if (entry.actor === user || entry.author === user) confirmations.delete(key);
+    }
+    config.governance.revokePending(config.guildId, user);
+  }
   function observe(input: ButtonInteraction | ModalSubmitInteraction) {
     const actor = resolveTrustedActor(input, config.guildId, config.maintenanceRoleIds);
     if (actor.verified && input.member?.roles && !actor.roles.length) {
-      config.governance.revokePending(config.guildId, actor.userId);
-      for (const [key, entry] of confirmations) {
-        if (entry.actor === actor.userId || entry.author === actor.userId) confirmations.delete(key);
-      }
+      invalidate(actor.userId);
     }
     return actor;
   }
   function authorEligible(author: string) {
     if (config.hasCachedRole?.(author) !== false) return true;
-    config.governance.revokePending(config.guildId, author);
+    invalidate(author);
     return false;
   }
   return {
+    watchAccess(input) {
+      const actor = observe(input);
+      const entry = { user: actor.userId, valid: actor.verified && actor.roles.length > 0,
+        close() { pending.delete(entry); } };
+      pending.add(entry);
+      return entry;
+    },
     canHandle(customId: string): boolean {
       return customId.startsWith('p2:gov:');
     },
