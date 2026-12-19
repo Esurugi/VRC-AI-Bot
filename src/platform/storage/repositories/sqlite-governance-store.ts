@@ -1,3 +1,4 @@
+import { RevocationJournal } from './maintenance-revocations.js';
 import type Database from 'better-sqlite3';
 import type {
   GovernanceDraft,
@@ -47,9 +48,13 @@ function activeIncidentCount(db: Database.Database, guildId: string, userId: str
 }
 
 export class SqliteGovernanceStore implements GovernanceStore {
-  constructor(private readonly client: SqliteClient) {}
+  private readonly revocations: RevocationJournal;
+  constructor(private readonly client: SqliteClient) {
+    this.revocations = new RevocationJournal(client.getDatabase());
+  }
 
   registerDraft(draft: GovernanceDraft, nowMs: number): void {
+    this.revocations.reconcile();
     unwrapTx(this.client, (db) => {
       const existing = db
         .prepare('SELECT author_id, version FROM governance_drafts WHERE guild_id = ? AND draft_id = ?')
@@ -90,6 +95,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
     actorId: string;
     nowMs: number;
   }): { status: 'denied' | 'duplicate' | 'approved'; decision?: PrivateApprovalRecordedEffect } {
+    this.revocations.reconcile();
     return unwrapTx(this.client, (db) => {
       const draft = db
         .prepare(
@@ -221,13 +227,11 @@ export class SqliteGovernanceStore implements GovernanceStore {
   }
 
   revokePending(guildId: string, authorId: string) {
-    this.client.prepare(`UPDATE governance_drafts AS d SET revoked=1
-      WHERE d.guild_id=? AND d.author_id=? AND d.revoked=0
-        AND NOT EXISTS (SELECT 1 FROM governance_approvals a
-          WHERE a.guild_id=d.guild_id AND a.draft_id=d.draft_id AND a.version=d.version)`).run(guildId, authorId);
+    this.revocations.revoke(guildId, authorId);
   }
 
   listDrafts(guildId: string, view?: DraftView): GovernanceDraftRecord[] {
+    this.revocations.reconcile();
     return this.client.read((db) => {
       // Keyset pagination is stable when a new draft arrives. Fetch a body only for its own review.
       const detail = view?.kind === 'review';

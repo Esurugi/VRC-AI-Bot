@@ -71,7 +71,18 @@ export function receiveApproved(sourcePath: string, inboxPath: string, guildId: 
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2);
-  const option = (key: string) => args.includes(key) ? args[args.indexOf(key) + 1] ?? '' : '';
+  const options = new Map<string, string>();
+  for (let index = 0; index < args.length; index += 2) {
+    const flag = args[index]!;
+    const value = args[index + 1];
+    if (!['--guild', '--source', '--inbox'].includes(flag) || options.has(flag) ||
+        !value || value.startsWith('--')) {
+      console.error('送信元・受取先・サーバーをそれぞれ一度ずつ指定してください。');
+      process.exit(1);
+    }
+    options.set(flag, value);
+  }
+  const option = (key: string) => options.get(key) ?? '';
   const result = receiveApproved(option('--source'), option('--inbox'), option('--guild'));
   if (result.ok) console.log(JSON.stringify(result.value));
   else { console.error(result.error); process.exitCode = 1; }
