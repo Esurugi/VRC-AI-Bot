@@ -11,6 +11,19 @@ const pc = /\b(?:pc(?:vr)?|windows|(?:quest\s*)?(?:air\s*)?link)\b|デスクト�
 const mobile = /\bquest\b(?!\s*(?:air\s*)?link)|\bandroid\b|\bmobile\b|モバイル/iu;
 const rule = /上限|制限|条件|例外|無効|脚注|limit|disabled|cannot|however|except|maximum|VRAM/iu;
 
+// This rejects a disclaimer about the applicable platform itself. A statement
+// such as "QuestではShow Avatarでも上限を回避できません" is still evidence.
+function excludesDevice(text: string, device: RegExp): boolean {
+  for (const hit of text.matchAll(new RegExp(device.source, 'giu'))) {
+    const before = text.slice(Math.max(0, hit.index - 36), hit.index);
+    const after = text.slice(hit.index + hit[0].length, hit.index + hit[0].length + 40);
+    if (/(?:not\s+(?:intended\s+)?for|does\s+not\s+apply\s+to|incompatible\s+with)\s*$/iu.test(before) ||
+        /^\s*(?:単体)?(?:版|向け|用)*(?:(?:に|で)?は?|を)?(?:非対応|対象外|対象としな|対象としません|対応していな|対応していません|ではな|ではありま|じゃな)/u.test(after) ||
+        /^\s+(?:is\s+)?(?:not\s+(?:supported|applicable)|unsupported|excluded)\b/iu.test(after)) return true;
+  }
+  return false;
+}
+
 function excerpts(body: string, platform: string | undefined): string[] {
   if (!platform || !pc.test(body) || !mobile.test(body)) return [body];
   // A contrast sentence or heading ends the current quotation. Never stitch two
@@ -52,6 +65,7 @@ export function findExcerpt(title: string, body: string, patterns: readonly RegE
   if (!patterns.every(p => p.test(title) || p.test(body))) return;
   const variant = version ? termPattern(version) : undefined;
   const device = platform === 'PC' ? pc : platform === 'Quest' ? mobile : undefined;
+  if (device && (excludesDevice(title, device) || excludesDevice(body, device))) return;
   let best: string | undefined;
   let bestScore = -1;
   const width = 480;
