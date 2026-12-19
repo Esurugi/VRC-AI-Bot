@@ -68,6 +68,7 @@ export class RevocationJournal {
         if (this.unsaved.size) {
           const append = journal.prepare('INSERT OR IGNORE INTO pending_revocations VALUES(@guild_id,@draft_id,@version)');
           journal.transaction(() => { for (const key of this.unsaved.values()) append.run(key); }).immediate();
+          this.unsaved.clear();
         }
         const pending = journal.prepare('SELECT guild_id,draft_id,version FROM pending_revocations').all() as Key[];
         if (!pending.length) return;
@@ -80,8 +81,13 @@ export class RevocationJournal {
         }
         // The main transaction committed first. A crash here can only cause an idempotent replay.
         const done = journal.prepare('DELETE FROM pending_revocations WHERE guild_id=@guild_id AND draft_id=@draft_id AND version=@version');
-        journal.transaction(() => { for (const key of pending) done.run(key); }).immediate();
-        this.unsaved.clear();
+        try {
+          journal.transaction(() => { for (const key of pending) done.run(key); }).immediate();
+        } catch (error) {
+          if (!(error instanceof Database.SqliteError) || error.code !== 'SQLITE_BUSY') throw error;
+          // Cleanup can wait. Every version in this snapshot was already reconciled.
+          console.warn('[保守] 本体への反映済み。保留記録の整理は次の照合時に行います。');
+        }
       } finally { journal.close(); }
     } catch {
       // If only the journal is unavailable, persist the observed denials in the
@@ -89,6 +95,19 @@ export class RevocationJournal {
       if (this.unsaved.size) this.apply([...this.unsaved.values()]);
       throw new MaintenancePaused();
     }
+  }
+
+  // The caller owns the source write reservation here. A competing connection
+  // may already have recorded the loss after our pre-transaction reconciliation.
+  isPending(guild: string, id: string, version: number) {
+    if (!this.path || !lstatSync(this.path, { throwIfNoEntry: false })) return false;
+    try {
+      const journal = new Database(this.path, { readonly:true, fileMustExist:true, timeout:0 });
+      try {
+        return Boolean(journal.prepare('SELECT 1 FROM pending_revocations WHERE guild_id=? AND draft_id=? AND version=?')
+          .get(guild, id, version));
+      } finally { journal.close(); }
+    } catch { throw new MaintenancePaused(); }
   }
 
   private apply(keys: Key[]) {

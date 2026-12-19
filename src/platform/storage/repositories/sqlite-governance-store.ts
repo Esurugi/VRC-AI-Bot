@@ -1,4 +1,4 @@
-import { RevocationJournal } from './maintenance-revocations.js';
+import { MaintenancePaused, RevocationJournal } from './maintenance-revocations.js';
 import type Database from 'better-sqlite3';
 import type {
   GovernanceDraft,
@@ -53,9 +53,23 @@ export class SqliteGovernanceStore implements GovernanceStore {
     this.revocations = new RevocationJournal(client.getDatabase());
   }
 
-  registerDraft(draft: GovernanceDraft, nowMs: number): void {
+  // Do not queue a maintenance write behind another writer on the interaction loop.
+  private writeMaintenance<T>(fn: (db: Database.Database) => T): T {
     this.revocations.reconcile();
-    unwrapTx(this.client, (db) => {
+    const db = this.client.getDatabase();
+    const wait = db.pragma('busy_timeout', {simple:true}) as number;
+    db.pragma('busy_timeout = 0');
+    try {
+      return db.transaction(() => fn(db)).immediate();
+    } catch (error) {
+      const code = (error as {code?: string}).code;
+      if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED') throw new MaintenancePaused();
+      throw error;
+    } finally { db.pragma('busy_timeout = ' + wait); }
+  }
+
+  registerDraft(draft: GovernanceDraft, nowMs: number): void {
+    this.writeMaintenance((db) => {
       const existing = db
         .prepare('SELECT author_id, version FROM governance_drafts WHERE guild_id = ? AND draft_id = ?')
         .get(draft.guildId, draft.id) as { author_id: string; version: number } | undefined;
@@ -95,8 +109,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
     actorId: string;
     nowMs: number;
   }): { status: 'denied' | 'duplicate' | 'approved'; decision?: PrivateApprovalRecordedEffect } {
-    this.revocations.reconcile();
-    return unwrapTx(this.client, (db) => {
+    return this.writeMaintenance((db) => {
       const draft = db
         .prepare(
           'SELECT guild_id, draft_id, author_id, version, scope, expires_at_ms, body, revoked ' +
@@ -106,6 +119,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
       if (
         !draft ||
         draft.revoked !== 0 ||
+        this.revocations.isPending(params.guildId, params.draftId, params.version) ||
         (draft.body ?? undefined) !== params.reviewedBody ||
         params.actorId === draft.author_id ||
         params.scope !== draft.scope ||
