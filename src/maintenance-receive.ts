@@ -12,11 +12,18 @@ function copyApproved(source: Database.Database, inbox: Database.Database, guild
   const rows = source.prepare(`SELECT draft_id, version, body, approved_at_ms FROM governance_approvals
     WHERE guild_id = ? AND body IS NOT NULL ORDER BY approved_at_ms, draft_id, version`).all(guildId) as Approved[];
   return inbox.transaction(() => {
-    inbox.exec(`CREATE TABLE IF NOT EXISTS received_requests (
+    const schema = `CREATE TABLE received_requests (
       guild_id TEXT NOT NULL, draft_id TEXT NOT NULL, version INTEGER NOT NULL,
       body TEXT NOT NULL, approved_at_ms INTEGER NOT NULL, received_at_ms INTEGER NOT NULL,
       PRIMARY KEY (guild_id, draft_id, version)
-    ) STRICT`);
+    ) STRICT`;
+    const definitions = inbox.prepare("SELECT sql FROM sqlite_master WHERE sql IS NOT NULL").pluck().all();
+    if (!definitions.length) inbox.exec(schema);
+    else if (definitions.length !== 1 || typeof definitions[0] !== 'string' ||
+        definitions[0].replace(/\s+/gu, ' ') !== schema.replace(/\s+/gu, ' ')) {
+      // Never rely on CREATE IF NOT EXISTS: a different affinity can change the approved text.
+      throw new Error('incompatible inbox');
+    }
     const check = inbox.prepare('SELECT body FROM received_requests WHERE guild_id=? AND draft_id=? AND version=?');
     const insert = inbox.prepare(`INSERT INTO received_requests
       (guild_id,draft_id,version,body,approved_at_ms,received_at_ms) VALUES (?,?,?,?,?,?)`);
@@ -29,6 +36,8 @@ function copyApproved(source: Database.Database, inbox: Database.Database, guild
       }
       if (!row.body.trim() || row.body.length > 1200) throw new Error('invalid approval');
       insert.run(guildId, row.draft_id, row.version, row.body, row.approved_at_ms, Date.now());
+      const stored = check.get(guildId, row.draft_id, row.version) as {body: string} | undefined;
+      if (stored?.body !== row.body) throw new Error('receipt mismatch');
       received++;
     }
     return { received, alreadyReceived: rows.length - received };
@@ -52,8 +61,6 @@ export function receiveApproved(sourcePath: string, inboxPath: string, guildId: 
     try {
       const inbox = new Database(inboxPath);
       try {
-        const table = inbox.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name<>'received_requests' LIMIT 1").get();
-        if (table) return Result.err('受取専用のデータベースを指定してください。');
         return Result.ok(copyApproved(source, inbox, guildId));
       } finally { inbox.close(); }
     } finally { source.close(); }

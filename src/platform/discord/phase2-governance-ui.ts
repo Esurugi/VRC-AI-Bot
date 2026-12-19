@@ -109,7 +109,7 @@ function clampLabel(text: string): string {
 export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig): Phase2GovernanceUiHandler {
   // Review buttons expire on restart. A reviewer can open a new one from the private list.
   const confirmations = new Map<string, {
-    actor: string; author: string; id: string; version: number; body: string; expiresAt: number;
+    actor: string; author: string; id: string; version: number; body: string; expiresAt: number; ready: boolean;
   }>();
   function observe(input: ButtonInteraction | ModalSubmitInteraction) {
     const actor = resolveTrustedActor(input, config.guildId, config.maintenanceRoleIds);
@@ -265,13 +265,20 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         const button = new ButtonBuilder()
           .setCustomId(`p2:gov:approve:${draft.id}:${draft.version}:${nonce}`)
           .setLabel('この本文と版を承認する').setStyle(ButtonStyle.Success);
-        await input.editReply({
-          content: [`保守依頼 ${draft.id} v${draft.version}（非公開）`, '```', draft.body, '```',
-            '承認した本文だけが保守先の受領対象になります。実行やマージは許可されません。'].join('\n'),
-          components: [new ActionRowBuilder<ButtonBuilder>().addComponents(button)], allowedMentions: QUIET,
-        });
-        confirmations.set(nonce, { actor: actor.userId, author: draft.authorId, id: draft.id, version: draft.version,
-          body: draft.body, expiresAt: draft.expiresAt });
+        // Revocation can arrive while Discord is acknowledging the private review.
+        const pending = { actor: actor.userId, author: draft.authorId, id: draft.id,
+          version: draft.version, body: draft.body, expiresAt: draft.expiresAt, ready: false };
+        confirmations.set(nonce, pending);
+        try {
+          await input.editReply({
+            content: [`保守依頼 ${draft.id} v${draft.version}（非公開）`, '```', draft.body, '```',
+              '承認した本文だけが保守先の受領対象になります。実行やマージは許可されません。'].join('\n'),
+            components: [new ActionRowBuilder<ButtonBuilder>().addComponents(button)], allowedMentions: QUIET,
+          });
+          pending.ready = true;
+        } finally {
+          if (!pending.ready) confirmations.delete(nonce);
+        }
         return;
       }
 
@@ -281,7 +288,7 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         const version = Number(parts[4] ?? '');
         const key = parts[5];
         const review = key ? confirmations.get(key) : undefined;
-        if (parts.length === 6 && (!review || review.actor !== actor.userId || review.id !== draftId ||
+        if (parts.length === 6 && (!review?.ready || review.actor !== actor.userId || review.id !== draftId ||
             review.version !== version || review.expiresAt <= config.clock.now().getTime() ||
             !authorEligible(review.author))) {
           await input.editReply({ content: '確認が失効しました。本文を確認し直してください。', allowedMentions: QUIET });
