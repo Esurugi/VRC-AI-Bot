@@ -27,6 +27,7 @@ async function lookup(bodies:string[], platform='Quest', version?:string) {
 
 // VRC.02.02-01 前提 キーワードの一部が別単語にも現れる もし 資料を取り出す ならば 別の話・機種・版を根拠にしない
 for(const text of [
+  'VRChat の Quest 版は動画投稿の容量に上限があります。',
   'Questの Avatar Slideshow の人数上限は10人。',
   'Windows版専用のShow Avatar request limit は毎秒10回です。',
   'Quest Air Linkでの Show Avatar の制限は別です。',
