@@ -1,6 +1,9 @@
 // src/app/phase2-questions.ts
 // Phase 2 v2 Discord Event Adapter for unified non-mention / mention fast chat search
 
+import { eventFromMessage, recoverContext, threadMeta as getThreadMeta } from './conversation-context.js';
+import { CONTEXT_AGE_MS } from '../core/qa/conversation.js';
+import type { PublicObservations } from '../ports/chat-history.js';
 import type { Message, PartialMessage } from 'discord.js';
 import {
   ChatSearchEngine,
@@ -36,6 +39,9 @@ export interface ChatSearchRuntimeConfig {
   readonly search: SearchProvider;
   readonly reader: EvidenceReaderPort;
   readonly answer: AnswerPort;
+  readonly observations?: PublicObservations;
+  readonly persona?: NonNullable<ChatSearchPorts['persona']>;
+  readonly canSend?: (channelId: string) => boolean;
   readonly reservations: PublishReservationStore;
   readonly send: (
     payload: DiscordPublishPayload,
@@ -64,18 +70,14 @@ function getContainerKey(guildId: string, channelId: string, threadId?: string):
   return `${guildId}:${channelId}:${threadId ?? ''}`;
 }
 
-function getThreadMeta(m: Message): { readonly isThread: boolean; readonly parentId?: string } {
-  const ch = m.channel as { isThread?: () => boolean; parentId?: string | null } | undefined;
-  const isThread = Boolean(ch && typeof ch.isThread === 'function' && ch.isThread());
-  const parentId = typeof ch?.parentId === 'string' ? ch.parentId : undefined;
-  return { isThread, ...(parentId ? { parentId } : {}) };
-}
-
 export function createChatSearchController(
   config: ChatSearchRuntimeConfig,
   guildId: string,
   botId: string,
 ): ChatSearchLifecycleController {
+  let closed = false;
+  const startedAt = config.now();
+  const clarifications = new Map<string, { id: string; at: number }>();
   const allowed = new Set(config.channelIds);
   const historyByContainer = new Map<string, ChatEvent[]>();
   const parentByChannelId = new Map<string, string>();
@@ -115,6 +117,8 @@ export function createChatSearchController(
   };
 
   const purgeChannelHistory = (channelId: string) => {
+    config.observations?.invalidate(guildId, channelId);
+    clarifications.clear();
     for (const [key, list] of historyByContainer) {
       if (key.includes(`:${channelId}:`) || list.some((e) => e.channelId === channelId || e.parentChannelId === channelId)) {
         historyByContainer.delete(key);
@@ -160,10 +164,12 @@ export function createChatSearchController(
     search: config.search,
     reader: config.reader,
     answer: config.answer,
+    ...(config.persona ? { persona: config.persona } : {}),
     reservations: config.reservations,
     nowMs: config.now,
     getLatestState: (gId, chId, thId, sourceMessageId) => {
-      const visibility = resolveCurrentVisibility(gId, chId);
+      const visibility = closed || config.canSend?.(chId) === false
+        ? 'unknown' : resolveCurrentVisibility(gId, chId);
       const state = messageVersionById.get(sourceMessageId);
       const list = historyByContainer.get(getContainerKey(gId, chId, thId)) ?? [];
       const src = list.find((e) => e.id === sourceMessageId);
@@ -171,7 +177,8 @@ export function createChatSearchController(
       const followupsAfterSource = list.filter((e) => e.id !== sourceMessageId && e.at > srcAt);
       return {
         visibility,
-        sourceDeleted: state?.deleted ?? false,
+        history: list,
+        sourceDeleted: !src || (state?.deleted ?? false),
         sourceVersion: state?.version ?? 1,
         followupsAfterSource,
       };
@@ -186,6 +193,10 @@ export function createChatSearchController(
         let lastMessageId = '';
         let sentChunks = 0;
         for (const chunk of split.value.chunks) {
+          if (closed || resolveCurrentVisibility(guildId, payload.channelId) !== 'public' ||
+              config.canSend?.(payload.channelId) === false) {
+            return { status: sentChunks > 0 ? 'uncertain' : 'failed', reason: 'visibility_revoked', latencyMs: 0 };
+          }
           const { replyToMessageId: origReplyId, ...basePayload } = payload;
           const out = await config.send({
             ...basePayload,
@@ -213,72 +224,45 @@ export function createChatSearchController(
 
   const engine = new ChatSearchEngine(engineSettings, enginePorts);
 
-  async function toChatEvent(m: Message, version: number): Promise<ChatEvent> {
-    const meta = getThreadMeta(m);
-    if (meta.parentId) setBoundedMap(parentByChannelId, m.channelId, meta.parentId, MAX_TRACKED_CHANNELS);
-    const mentioned =
-      Boolean(m.mentions?.users?.has(botId)) &&
-      (m.content.includes(`<@${botId}>`) || m.content.includes(`<@!${botId}>`));
-    let replyToBot = false;
-    let replyTo: string | undefined;
-    if (m.reference?.messageId && m.reference.channelId === m.channelId) {
-      replyTo = m.reference.messageId;
-      if (m.mentions?.repliedUser?.id === botId) {
-        replyToBot = true;
-      } else if (typeof m.fetchReference === 'function') {
-        const refMsg = await m.fetchReference().catch(() => null);
-        if (refMsg && refMsg.author?.id === botId) replyToBot = true;
-      }
-    }
-
-    const authorClass: ChatEvent['authorClass'] = m.system
-      ? 'system'
-      : m.webhookId
-        ? 'webhook'
-        : m.author?.bot
-          ? 'bot'
-          : 'human';
-
-    const visibility = resolveCurrentVisibility(guildId, m.channelId, meta.parentId);
-    return {
-      at: config.now(),
-      id: m.id,
-      authorId: m.author?.id ?? 'unknown',
-      authorClass,
-      guildId: m.guildId ?? '',
-      channelId: m.channelId,
-      ...(meta.isThread ? { threadId: m.channelId } : {}),
-      ...(meta.parentId ? { parentChannelId: meta.parentId } : {}),
-      ...(replyTo ? { replyTo } : {}),
-      version,
-      visibility,
-      text: m.content ?? '',
-      mentionsBot: mentioned,
-      replyToBot,
-    };
-  }
-
   async function message(m: Message): Promise<void> {
-    if (m.guildId !== guildId) return;
+    if (closed || m.guildId !== guildId || seenMessageIds.has(m.id) || messageVersionById.has(m.id)) return;
     const meta = getThreadMeta(m);
     if (!isAllowedChannel(m.channelId, meta.parentId)) return;
-
-    const duplicate = seenMessageIds.has(m.id);
-    if (!duplicate) {
-      if (seenMessageIds.size >= 2048) {
-        const first = seenMessageIds.values().next().value;
-        if (first !== undefined) seenMessageIds.delete(first);
-      }
-      seenMessageIds.add(m.id);
+    const received = config.now();
+    if (m.createdTimestamp !== undefined && (m.createdTimestamp < startedAt ||
+        received - m.createdTimestamp >= engineSettings.deadlineMs)) return;
+    if (seenMessageIds.size >= 2048) {
+      const first = seenMessageIds.values().next().value;
+      if (first !== undefined) seenMessageIds.delete(first);
     }
-
-    const event = await toChatEvent(m, 1);
+    seenMessageIds.add(m.id);
     setMessageVersion(m.id, { version: 1, deleted: false });
-
-    if (event.visibility === 'public' && event.text.trim()) {
+    if (meta.parentId) setBoundedMap(parentByChannelId, m.channelId, meta.parentId, MAX_TRACKED_CHANNELS);
+    const visibility = resolveCurrentVisibility(guildId, m.channelId, meta.parentId);
+    let event = eventFromMessage(m, botId, received, visibility);
+    const key = getContainerKey(guildId, m.channelId, event.threadId);
+    const stillCurrent = () => !closed && messageVersionById.get(m.id)?.version === 1 &&
+      resolveCurrentVisibility(guildId, m.channelId, meta.parentId) === visibility &&
+      config.now() < event.at + engineSettings.deadlineMs;
+    if (visibility === 'public' && event.text.trim() && (event.authorClass === 'human' || event.self)) {
       pushHistory(event);
+      if (!m.editedTimestamp) config.observations?.remember(event);
     }
-    if (event.authorClass !== 'human' || duplicate) return;
+    if (event.authorClass !== 'human') return;
+    if (event.replyTo && !event.replyToBot && visibility === 'public' && typeof m.fetchReference === 'function') {
+      const ref = await m.fetchReference().catch(() => null);
+      if (!stillCurrent()) return;
+      if (ref?.author?.id === botId && ref.channelId === m.channelId && ref.guildId === guildId) {
+        event = { ...event, replyToBot: true };
+      }
+    }
+    const directed = event.mentionsBot || event.replyToBot;
+    const questionKey = key + ':' + event.authorId;
+    const last = clarifications.get(questionKey);
+    if (directed && last && received - last.at <= CONTEXT_AGE_MS &&
+        (event.replyTo === last.id || event.replyToBot || /(?:それ|そこ|その|これ|あれ|さっき)/u.test(event.text))) {
+      event = { ...event, clarificationPending: true };
+    }
 
     // Enforce visibility gate BEFORE beforeMentionSearch (never run external fetch or reply in unknown/lt_private/dm/forced-non-public)
     const isForcedNonPublic =
@@ -299,7 +283,7 @@ export function createChatSearchController(
         visibility: event.visibility,
       });
       if (hook.handled) {
-        if (hook.reply && !config.shadowOnly) {
+        if (hook.reply && !config.shadowOnly && stillCurrent()) {
           await config.send({
             channelId: m.channelId,
             ...(meta.isThread ? { threadId: m.channelId } : {}),
@@ -312,13 +296,27 @@ export function createChatSearchController(
       }
     }
 
-    const history = historyByContainer.get(getContainerKey(guildId, m.channelId, event.threadId)) ?? [];
-    const trace = await engine.process(event, history);
+    if (!stillCurrent()) return;
+    const current = historyByContainer.get(key) ?? [];
+    if (visibility === 'public' && directed && current.every(e => e.id === event.id)) {
+      const restored = await recoverContext(event, m, botId, startedAt, config.observations);
+      if (!stillCurrent() || historyByContainer.get(key) !== current) return;
+      for (const old of restored) {
+        if (messageVersionById.has(old.id)) continue;
+        setMessageVersion(old.id, { version: old.version, deleted: false });
+        pushHistory(old);
+      }
+    }
+    const trace = await engine.process(event, current);
+    if (trace.action === 'clarify') {
+      setBoundedMap(clarifications, questionKey, { id: event.id, at: received }, MAX_TRACKED_CHANNELS);
+    } else if (directed && trace.action === 'reply') clarifications.delete(questionKey);
     config.onTrace?.(trace);
   }
 
   async function messageUpdate(_oldMsg: Message | PartialMessage, newMsg: Message | PartialMessage): Promise<void> {
-    if (!newMsg.id) return;
+    if (!newMsg.id || closed) return;
+    config.observations?.forget(guildId, newMsg.id);
     const prev = messageVersionById.get(newMsg.id);
     const nextVersion = (prev?.version ?? 1) + 1;
     setMessageVersion(newMsg.id, { version: nextVersion, deleted: prev?.deleted ?? false });
@@ -336,7 +334,8 @@ export function createChatSearchController(
   }
 
   async function messageDelete(msg: Message | PartialMessage): Promise<void> {
-    if (!msg.id) return;
+    if (!msg.id || closed) return;
+    config.observations?.forget(guildId, msg.id);
     const prev = messageVersionById.get(msg.id);
     setMessageVersion(msg.id, { version: (prev?.version ?? 1) + 1, deleted: true });
     for (const list of historyByContainer.values()) {
@@ -348,6 +347,7 @@ export function createChatSearchController(
   function messageBulkDelete(ids: readonly string[]): void {
     const idSet = new Set(ids);
     for (const id of idSet) {
+      config.observations?.forget(guildId, id);
       const prev = messageVersionById.get(id);
       setMessageVersion(id, { version: (prev?.version ?? 1) + 1, deleted: true });
     }
@@ -403,6 +403,8 @@ export function createChatSearchController(
     channelDeleted,
     guildRolesChanged,
     close: () => {
+      closed = true;
+      clarifications.clear();
       historyByContainer.clear();
       parentByChannelId.clear();
       messageVersionById.clear();

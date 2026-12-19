@@ -1,0 +1,4 @@
+# Opt in on the same service. Removing this override returns to the image's operations-only CMD.
+services:
+  bot:
+    command: ["node", "--enable-source-maps", "dist/phase2-main.js"]

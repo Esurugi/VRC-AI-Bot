@@ -1,5 +1,9 @@
 # VRC-AI-Bot v2
 
+[Phase 3 の会話と再起動の要求](docs/phase3-requirements.md) · [隔離試験・本番移行・切り戻し](docs/phase3-operations.md)
+
+`pnpm start` と既定の Compose は運営専用です。雑談を含む起動は従来の設定形式を使い、`pnpm start:phase2` で行います。Discord に接続せず試すには `node --import tsx scripts/ops/rehearse-chat.mjs` を実行してください。
+
 Discord bot for **VRChat-AI集会** (VRChat AI Community) — weekly meetup automation, LT (Lightning Talk) management, announcements, knowledge archive, Q&A workflow routing, and governance controls.
 
 ## Current Scope (Phase 1 + Phase 2 Implemented)

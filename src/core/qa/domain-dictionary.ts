@@ -106,7 +106,7 @@ export function sanitizeForExternal(text: string): string {
 }
 
 export function detectExplicitPlatform(text: string): 'PC' | 'Quest' | undefined {
-  if (/(?:linkでpc|pc版|pcvr|デスクトップ版|pcにつない|pc接続)/iu.test(text)) {
+  if (/(?:linkでpc|\bpc\b|pc版|pcvr|デスクトップ版|pcにつない|pc接続)/iu.test(text)) {
     return 'PC';
   }
   if (/(?:quest単体|quest版|questで|android版|モバイル版|standalone\s*quest)/iu.test(text)) {

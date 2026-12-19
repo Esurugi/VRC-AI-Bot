@@ -1,6 +1,7 @@
 // src/core/qa/context-binder.ts
 // ScopeGate, LocalGate, ContextBinder, and freshness/human-answer detectors (zero external deps)
 
+import { CONTEXT_AGE_MS, CONTEXT_LIMIT, continuesTopic, isBoundary } from './conversation.js';
 import type { ChatEvent, TopicCandidate } from '../../ports/chat-search.js';
 import {
   detectExplicitPlatform,
@@ -38,7 +39,7 @@ const QUESTION_OR_UNCERTAINTY_RE =
   /(?:[？?]|だっけ|なん[？?]?$|かな[？?]?$|自信ない|合ってる|同じ仕様|同じなん|使えるの|落ちるんだろ|どうだった|どうなん|足りる|制限|条件|研究|本当)/u;
 
 const SUBSTANTIVE_ANSWER_RE =
-  /(?:戻らないよ|戻るよ|無効になる|公式に書いて|仕様だよ|違うよ|必要だよ|足りるよ|足りないよ|別仕様|区別されて|上限は|上限超えて)/u;
+  /(?:戻らないよ|戻るよ|無効になる|公式に書いて|仕様だよ|違うよ|必要だよ|足りるよ|足りないよ|別仕様|区別されて|上限は|上限超えて|までなら|動くみたい|確認できた|だったよ|解決した)/u;
 
 export function isShortBackchannel(text: string): boolean {
   const trimmed = sanitizeForExternal(text);
@@ -80,6 +81,7 @@ export interface BoundContext {
   readonly sanitizedExcerpt: string;
   readonly explicitPlatformOverride?: 'PC' | 'Quest';
   readonly usedReplyChain: boolean;
+  readonly sources: readonly ChatEvent[];
 }
 
 function sameConversationContainer(a: ChatEvent, b: ChatEvent): boolean {
@@ -95,6 +97,8 @@ export function bindConversationCandidates(
     (e) =>
       e.id !== trigger.id &&
       !e.deleted &&
+      (e.authorClass === 'human' || e.self === true) &&
+      e.at <= trigger.at && trigger.at - e.at <= CONTEXT_AGE_MS &&
       e.visibility === 'public' &&
       sameConversationContainer(e, trigger),
   );
@@ -109,7 +113,7 @@ export function bindConversationCandidates(
     let hops = 0;
     while (cursor && hops < 4) {
       const parent = byId.get(cursor);
-      if (!parent) break;
+      if (!parent || orderedSources.includes(parent)) break;
       usedReplyChain = true;
       orderedSources.push(parent);
       cursor = parent.replyTo;
@@ -117,13 +121,18 @@ export function bindConversationCandidates(
     }
   }
 
-  const recent = [...sameScope]
-    .filter((e) => !orderedSources.some((o) => o.id === e.id))
-    .sort((a, b) => b.at - a.at)
-    .slice(0, 8);
-  orderedSources.push(...recent);
+  // A missing reference must not silently bind to an unrelated nearby exchange.
+  if (!trigger.replyTo && continuesTopic(trigger)) {
+    for (const e of [...sameScope].sort((a, b) => b.at - a.at).slice(0, CONTEXT_LIMIT)) {
+      if (isBoundary(e)) break;
+      if (e.directedToOther) continue;
+      orderedSources.push(e);
+    }
+  }
 
-  const explicitPlatformOverride = detectExplicitPlatform(trigger.text);
+  const explicitPlatformOverride = orderedSources
+    .filter(e => e.authorId === trigger.authorId)
+    .map(e => detectExplicitPlatform(e.text)).find(p => p !== undefined);
   const drafts: ExtractedTopicDraft[] = [];
   const seenBaseKeys = new Set<string>();
 
@@ -157,9 +166,11 @@ export function bindConversationCandidates(
     if (drafts.length >= 3) break;
   }
 
-  const excerptEvents = orderedSources.slice(0, 4).sort((a, b) => a.at - b.at);
+  const sources = orderedSources.filter(e => e === trigger || e.authorId === trigger.authorId ||
+    e.self || drafts.some(d => d.sourceMessageId === e.id));
+  const excerptEvents = sources.slice(0, 4).sort((a, b) => a.at - b.at);
   const sanitizedExcerpt = excerptEvents
-    .map((e, i) => `[M${i + 1}] ${sanitizeForExternal(e.text)}`)
+    .map((e, i) => `[M${i + 1} ${e.self ? 'ティラピコ' : e.authorId === trigger.authorId ? '本人' : '参加者'}] ${sanitizeForExternal(e.text)}`)
     .filter((line) => line.length > 5)
     .join('\n')
     .slice(0, 600);
@@ -169,6 +180,7 @@ export function bindConversationCandidates(
     sanitizedExcerpt,
     ...(explicitPlatformOverride ? { explicitPlatformOverride } : {}),
     usedReplyChain,
+    sources,
   };
 }
 
@@ -179,6 +191,7 @@ export function detectHumanResolution(
 ): boolean {
   if (followup.authorClass !== 'human' || followup.deleted) return false;
   if (!sameConversationContainer(sourceEvent, followup)) return false;
+  if (/(?:自己解決|解決した|わかったよ|もう大丈夫)/u.test(followup.text)) return true;
   if (followup.authorId === sourceEvent.authorId) return false;
   if (isShortBackchannel(followup.text)) return false;
   const text = sanitizeForExternal(followup.text);
@@ -207,6 +220,7 @@ export function detectTopicShift(
   if (isShortBackchannel(followup.text)) return false;
   if (followup.replyTo === sourceEvent.id) return false;
 
+  if (isBoundary(followup)) return true;
   const followupTopics = extractTopicsFromText(followup.text, followup.id, {
     allowPbWithoutVrchat: false,
   });

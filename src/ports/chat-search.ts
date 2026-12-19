@@ -21,6 +21,9 @@ export interface ChatEvent {
   readonly text: string;
   readonly mentionsBot?: boolean;
   readonly replyToBot?: boolean;
+  readonly directedToOther?: boolean;
+  readonly self?: boolean;
+  readonly clarificationPending?: boolean;
   readonly deleted?: boolean;
   readonly isEdit?: boolean;
   readonly duplicate?: boolean;
@@ -186,6 +189,7 @@ export interface VisibleFtsPort {
 export interface AnswerComposeRequest {
   readonly triggerMode: 'mention' | 'non_mention';
   readonly sanitizedQuestion: string;
+  readonly conversation?: string;
   readonly candidate: TopicCandidate;
   readonly focus: DecisionFocus;
   readonly evidence: VerifiedEvidence;
