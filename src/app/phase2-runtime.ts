@@ -161,7 +161,6 @@ function buildChatSearchRuntime(
   reader: EvidenceReaderPort,
   answer: AnswerPort,
   clock: Clock,
-  onTrace?: (trace: ChatSearchTrace) => void,
 ): ChatSearchRuntimeConfig {
   return {
     channelIds: settings.chatSearch.channelIds,
@@ -241,7 +240,6 @@ function buildChatSearchRuntime(
       }
       return { status: 'uncertain', reason: sent.error };
     },
-    ...(onTrace ? { onTrace } : {}),
   };
 }
 
@@ -381,7 +379,6 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       reader,
       answer,
       clock,
-      options.onChatSearchTrace,
     );
     const chatSearchController = createChatSearchController({
       ...chatSearch,

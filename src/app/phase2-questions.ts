@@ -2,6 +2,7 @@
 // Phase 2 v2 Discord Event Adapter for unified non-mention / mention fast chat search
 
 import { eventFromMessage, recoverContext, threadMeta as getThreadMeta } from './conversation-context.js';
+import { isShortBackchannel } from '../core/qa/context-binder.js';
 import { CONTEXT_AGE_MS } from '../core/qa/conversation.js';
 import type { PublicObservations } from '../ports/chat-history.js';
 import type { Message, PartialMessage } from 'discord.js';
@@ -260,7 +261,7 @@ export function createChatSearchController(
     const questionKey = key + ':' + event.authorId;
     const last = clarifications.get(questionKey);
     if (directed && last && received - last.at <= CONTEXT_AGE_MS &&
-        (event.replyTo === last.id || event.replyToBot || /(?:それ|そこ|その|これ|あれ|さっき)/u.test(event.text))) {
+        (event.replyTo === last.id || event.replyToBot || /(?:それ|そこ|その|これ|あれ|さっき|どっち|どちら|どの話)/u.test(event.text))) {
       event = { ...event, clarificationPending: true };
     }
 
@@ -298,7 +299,8 @@ export function createChatSearchController(
 
     if (!stillCurrent()) return;
     const current = historyByContainer.get(key) ?? [];
-    if (visibility === 'public' && directed && current.every(e => e.id === event.id)) {
+    const needsHistory = current.every(e => e.id === event.id || isShortBackchannel(e.text));
+    if (visibility === 'public' && directed && needsHistory) {
       const restored = await recoverContext(event, m, botId, startedAt, config.observations);
       if (!stillCurrent() || historyByContainer.get(key) !== current) return;
       for (const old of restored) {

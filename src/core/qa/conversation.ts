@@ -25,7 +25,9 @@ export type Participation = 'social' | 'fact' | 'silent';
 export function participate(event: ChatEvent): Participation {
   const text = cleanUtterance(event);
   const addressed = event.mentionsBot || event.replyToBot;
-  if (!addressed && event.directedToOther) return 'silent';
+  if (!addressed && (event.directedToOther || /(?:自己解決|解決しました|もう大丈夫|解決した[！!。])/u.test(text))) {
+    return 'silent';
+  }
   if (!text) return addressed ? 'fact' : 'silent';
   const namedSubject = extractTopicsFromText(text, event.id).length > 0;
   const asksForFacts = fact.test(text) || /(?:上限|条件|研究|例外|制限|確認|探して|詳細)/u.test(text);
@@ -54,6 +56,20 @@ export function conversationRequest(trigger: ChatEvent, context: readonly ChatEv
   };
 }
 
+// A first-time report gives us the occasion, not the speaker's feelings or previous experience.
+// Keep a grounded acknowledgement even when the generator adds an invented backstory.
+function acknowledge(message: string, text: string): string {
+  const occasion = /(?:初(?:めて)?(?:の)?\s*(LT|登壇|発表)|(?:LT|発表)に初挑戦)/iu.exec(message);
+  if (!occasion || !/(?:できた|できました|終えた|終わった|話せた|やった|やりきった|してきた)/u.test(message)) {
+    return text;
+  }
+  const subject = occasion[1]?.toUpperCase() ?? '登壇';
+  const congrats = /(?:おめでと|やったね)/u.test(text);
+  const response = congrats ? 'おめでとう！' : 'おつかれ！';
+  const detail = /最後まで話せた/u.test(message) ? ' 最後まで話しきったね。' : '';
+  return '初' + subject + '、' + response + detail;
+}
+
 export async function saySomething(
   persona: Pick<ChatPersonaPort, 'chat'>,
   request: ChatPersonaRequest,
@@ -70,7 +86,7 @@ export async function saySomething(
       /(?:https?:|<[@#]|@(?:everyone|here)|<\/?think|私はAI|言語モデル|ご用件|何かお手伝い)/iu.test(text)) {
       return { error: 'invalid_output' };
     }
-    return { text };
+    return { text: acknowledge(request.message, text) };
   } catch {
     return { error: 'unavailable' };
   }
