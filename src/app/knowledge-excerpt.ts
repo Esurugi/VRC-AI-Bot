@@ -20,7 +20,7 @@ function excerpts(body: string, platform: string | undefined): string[] {
   const other = platform === 'PC' ? mobile : pc;
   let include = false;
   const wanted = platform === 'PC' ? pc : mobile;
-  for (const part of body.split(/(?<=[。！？\n])/u)) {
+  for (const part of body.split(/(?<=[。！？\n])|(?<=[.!?])(?=\s|$)/u)) {
     if (other.test(part)) {
       if (current) runs.push(current);
       current = '';
@@ -70,8 +70,8 @@ export function findExcerpt(title: string, body: string, patterns: readonly RegE
       if (device && !device.test(text)) continue;
       if (variant && !variant.test(text)) continue;
       const matches = patterns.filter(pattern => pattern.test(text)).length;
-      if (accept && !matches) continue;
-      const score = matches + (rule.test(text) ? patterns.length + 1 : 0);
+      if (!matches && (accept || patterns.some(pattern => pattern.test(run)))) continue;
+      const score = matches + (matches && rule.test(text) ? patterns.length + 1 : 0);
       if (score > bestScore && (!accept || accept(text, fetchedAt))) {
         bestScore = score;
         best = text;

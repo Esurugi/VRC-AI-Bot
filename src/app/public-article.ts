@@ -37,6 +37,11 @@ function supports(name: string, intent: string, text: string) {
     if (subject === 'other') continue;
     const quantified = /(?:上限|定員|人数|[0-9０-９]\s*[人名])/u.test(topic);
     if (capacityQuestion && !quantified && /(?:料金|参加費|費用|申込|締切|日時|開催日)/u.test(topic)) continue;
+    const otherField = /^(?:の|は|では)?(?:参加)?(?:定員|上限|人数|料金|参加費|費用|締切|日時|開催日|参加方法)/u.test(topic);
+    const sought = /(?:参加費|料金|費用)/u.test(intent) ? /料金|参加費|費用/u
+      : /開催日|日時/u.test(intent) ? /日時|開催日/u
+      : intent === '締切' ? /締切/u : intent === '参加方法' ? /参加方法|申込/u : undefined;
+    if (sought && otherField && !sought.test(topic)) continue;
     const revision = /(?:訂正|修正|変更|更新|撤回|取消|取り消|現在は|正しくは|正しい|改定)/u.test(topic);
     if (revision) {
       correcting = Boolean(selected) || direct || correcting;

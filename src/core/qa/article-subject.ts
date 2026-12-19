@@ -18,15 +18,18 @@ export function articleForQuestion(
   event: ChatEvent, sources: readonly ChatEvent[], candidates: readonly TopicCandidate[],
   port: VisibleFtsPort, now: number, maxAge: number,
 ) {
-  if (candidates.some(c => c.sourceMessageId === event.id)) return;
+  const directTopic = candidates.some(c => c.sourceMessageId === event.id);
   const text = cleanUtterance(event);
   const named = articleSubject(text);
+  // A product token can be just one word in a longer event name.
+  if (directTopic && (!named || !/[一-龠ァ-ヿ]/u.test(named.name))) return;
   const parent = named ? undefined : sources.find(e => e.id === event.replyTo);
   const referenced = parent && articleSubject(cleanUtterance(parent));
   const focus = /^(?:それの|その|この記事の|この|そこの)?(上限|人数|何人|何名|定員|参加条件|参加費|開催日|料金|参加方法)/u.exec(text);
   if (!named && !(referenced && focus)) return;
   const query = named ? event : { ...event, text: referenced!.name + 'の' + focus![1] };
   const saved = port.findArticle?.(query, now, maxAge);
+  if (directTopic && !saved && !/(?:会|大会|講座|教室|研修|セミナー|ワークショップ|イベント|フェス)$/u.test(named!.name)) return;
   return { saved, sources: parent ? [event, parent] : [event] };
 }
 
