@@ -2,6 +2,7 @@ import type Database from 'better-sqlite3';
 import type {
   GovernanceDraft,
   GovernanceDraftRecord,
+  DraftView,
   GovernanceIncidentRecord,
   GovernanceStore,
   PrivateApprovalRecordedEffect,
@@ -10,6 +11,8 @@ import type { SqliteClient } from '../sqlite-client.js';
 
 interface DraftRow {
   body: string | null;
+  revoked: number;
+  has_body: number;
   guild_id: string;
   draft_id: string;
   author_id: string;
@@ -56,7 +59,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
           throw new Error('作成者の変更または版の上書きはできません。');
         }
         db.prepare(
-          'UPDATE governance_drafts SET version = ?, scope = ?, expires_at_ms = ?, created_at_ms = ?, body = ? ' +
+          'UPDATE governance_drafts SET revoked = 0, version = ?, scope = ?, expires_at_ms = ?, created_at_ms = ?, body = ? ' +
             'WHERE guild_id = ? AND draft_id = ?',
         ).run(draft.version, draft.scope, Math.trunc(draft.expiresAt), Math.trunc(nowMs), draft.body ?? null, draft.guildId, draft.id);
         return;
@@ -90,12 +93,13 @@ export class SqliteGovernanceStore implements GovernanceStore {
     return unwrapTx(this.client, (db) => {
       const draft = db
         .prepare(
-          'SELECT guild_id, draft_id, author_id, version, scope, expires_at_ms, body ' +
+          'SELECT guild_id, draft_id, author_id, version, scope, expires_at_ms, body, revoked ' +
             'FROM governance_drafts WHERE guild_id = ? AND draft_id = ?',
         )
         .get(params.guildId, params.draftId) as DraftRow | undefined;
       if (
         !draft ||
+        draft.revoked !== 0 ||
         (draft.body ?? undefined) !== params.reviewedBody ||
         params.actorId === draft.author_id ||
         params.scope !== draft.scope ||
@@ -216,17 +220,26 @@ export class SqliteGovernanceStore implements GovernanceStore {
     });
   }
 
-  listDrafts(guildId: string): GovernanceDraftRecord[] {
+  revokePending(guildId: string, authorId: string) {
+    this.client.prepare(`UPDATE governance_drafts AS d SET revoked=1
+      WHERE d.guild_id=? AND d.author_id=? AND d.revoked=0
+        AND NOT EXISTS (SELECT 1 FROM governance_approvals a
+          WHERE a.guild_id=d.guild_id AND a.draft_id=d.draft_id AND a.version=d.version)`).run(guildId, authorId);
+  }
+
+  listDrafts(guildId: string, view?: DraftView): GovernanceDraftRecord[] {
     return this.client.read((db) => {
-      const drafts = db
-        .prepare(
-          'SELECT d.guild_id, d.draft_id, d.author_id, d.version, d.scope, d.expires_at_ms, d.body, a.actor_id AS approved_by ' +
-            'FROM governance_drafts d ' +
-            'LEFT JOIN governance_approvals a ON a.guild_id = d.guild_id AND a.draft_id = d.draft_id AND a.version = d.version ' +
-            'WHERE d.guild_id = ? ' +
-            'ORDER BY (a.actor_id IS NOT NULL) ASC, d.created_at_ms DESC, d.draft_id ASC LIMIT 50',
-        )
-        .all(guildId) as (DraftRow & { approved_by: string | null })[];
+      // Keyset pagination is stable when a new draft arrives. Fetch a body only for its own review.
+      const detail = view?.kind === 'review';
+      const clause = detail ? 'AND d.draft_id=? AND d.version=?'
+        : view?.kind === 'page' ? 'AND d.draft_id>? ORDER BY d.draft_id LIMIT 5'
+        : 'ORDER BY (a.actor_id IS NOT NULL), d.created_at_ms DESC, d.draft_id LIMIT 50';
+      const params = detail ? [view.id, view.version] : view?.kind === 'page' ? [view.after] : [];
+      const drafts = db.prepare(`SELECT d.guild_id, d.draft_id, d.author_id, d.version, d.scope, d.expires_at_ms,
+        d.revoked, d.body IS NOT NULL AS has_body, ${detail ? 'd.body' : 'NULL'} AS body, a.actor_id AS approved_by
+        FROM governance_drafts d LEFT JOIN governance_approvals a ON a.guild_id=d.guild_id
+          AND a.draft_id=d.draft_id AND a.version=d.version WHERE d.guild_id=? ${clause}`)
+        .all(guildId, ...params) as (DraftRow & { approved_by: string | null })[];
       return drafts.map((row) => ({
         id: row.draft_id,
         guildId: row.guild_id,
@@ -234,6 +247,8 @@ export class SqliteGovernanceStore implements GovernanceStore {
         version: row.version,
         scope: row.scope,
         expiresAt: row.expires_at_ms,
+        ...(row.revoked ? { revoked:true } : {}),
+        ...(row.has_body ? { hasBody:true } : {}),
         ...(row.body !== null ? { body: row.body } : {}),
         approved: row.approved_by !== null,
         ...(row.approved_by !== null ? { approvedBy: row.approved_by } : {}),

@@ -25,6 +25,7 @@ export interface Phase2GovernanceUiConfig {
   readonly guildId: GuildId;
   readonly maintenanceRoleIds: readonly string[];
   readonly draftTtlMs: number;
+  readonly hasCachedRole?: (authorId: string) => boolean | undefined;
   readonly governance: GovernanceService;
   readonly clock: Clock;
 }
@@ -107,7 +108,24 @@ function clampLabel(text: string): string {
 
 export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig): Phase2GovernanceUiHandler {
   // Review buttons expire on restart. A reviewer can open a new one from the private list.
-  const confirmations = new Map<string, { actor: string; id: string; version: number; body: string; expiresAt: number }>();
+  const confirmations = new Map<string, {
+    actor: string; author: string; id: string; version: number; body: string; expiresAt: number;
+  }>();
+  function observe(input: ButtonInteraction | ModalSubmitInteraction) {
+    const actor = resolveTrustedActor(input, config.guildId, config.maintenanceRoleIds);
+    if (actor.verified && input.member?.roles && !actor.roles.length) {
+      config.governance.revokePending(config.guildId, actor.userId);
+      for (const [key, entry] of confirmations) {
+        if (entry.actor === actor.userId || entry.author === actor.userId) confirmations.delete(key);
+      }
+    }
+    return actor;
+  }
+  function authorEligible(author: string) {
+    if (config.hasCachedRole?.(author) !== false) return true;
+    config.governance.revokePending(config.guildId, author);
+    return false;
+  }
   return {
     canHandle(customId: string): boolean {
       return customId.startsWith('p2:gov:');
@@ -115,14 +133,14 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
 
     async handleModalTrigger(input: ButtonInteraction): Promise<boolean> {
       if (input.customId !== 'p2:gov:draft_new') return false;
-      const actor = resolveTrustedActor(input, config.guildId, config.maintenanceRoleIds);
+      const actor = observe(input);
       if (!actor.verified || actor.roles.length === 0) return false;
       await input.showModal(buildNewDraftModal());
       return true;
     },
 
     async handleModalSubmit(input: ModalSubmitInteraction): Promise<void> {
-      const actor = resolveTrustedActor(input, config.guildId, config.maintenanceRoleIds);
+      const actor = observe(input);
       if (!actor.verified || actor.roles.length === 0) {
         await input.editReply({
           content: 'この操作は Phase 2 保守・審査ロールを持つ運営メンバーのみ実行できます。',
@@ -169,7 +187,7 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
     },
 
     async handleButton(input: ButtonInteraction): Promise<void> {
-      const actor = resolveTrustedActor(input, config.guildId, config.maintenanceRoleIds);
+      const actor = observe(input);
       const isMaintainer = actor.verified && actor.roles.length > 0;
       if (!isMaintainer) {
         await input.editReply({
@@ -179,14 +197,20 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         return;
       }
 
-      if (input.customId === 'p2:gov:drafts') {
-        const drafts = await config.governance.listDrafts(actor);
+      if (input.customId === 'p2:gov:drafts' || input.customId.startsWith('p2:gov:page:')) {
+        const after = input.customId.split(':')[3] ?? '';
+        const drafts = await config.governance.listDrafts(actor, {kind:'page',after});
         const createRow = new ActionRowBuilder<ButtonBuilder>().addComponents(
           new ButtonBuilder()
             .setCustomId('p2:gov:draft_new')
             .setLabel('新規保守下書きを登録')
             .setStyle(ButtonStyle.Primary),
         );
+        if (after) createRow.addComponents(new ButtonBuilder()
+          .setCustomId('p2:gov:drafts').setLabel('最初のページ').setStyle(ButtonStyle.Secondary));
+        const last = drafts[3];
+        if (drafts.length > 4 && last) createRow.addComponents(new ButtonBuilder()
+          .setCustomId('p2:gov:page:' + last.id).setLabel('次のページ').setStyle(ButtonStyle.Secondary));
         if (drafts.length === 0) {
           await input.editReply({
             content:
@@ -202,14 +226,15 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         ];
         const rows: ActionRowBuilder<ButtonBuilder>[] = [createRow];
         for (const draft of drafts.slice(0, 4)) {
-          const status = draft.approved ? `承認済み（承認者: <@${draft.approvedBy}>）` : '未承認';
+          const valid = !draft.revoked && config.clock.now().getTime() < draft.expiresAt;
+          const status = draft.approved ? `承認済み（承認者: <@${draft.approvedBy}>）` : valid ? '未承認' : '失効';
           lines.push(`・\`${draft.id}\` v${draft.version}｜作成者: <@${draft.authorId}>｜状態: ${status}`);
-          if (!draft.approved && rows.length < 5) {
+          if (!draft.approved && valid && rows.length < 5) {
             rows.push(
               new ActionRowBuilder<ButtonBuilder>().addComponents(
                 new ButtonBuilder()
-                  .setCustomId(`p2:gov:${draft.body ? 'review' : 'approve'}:${draft.id}:${draft.version}`)
-                  .setLabel(clampLabel(`下書き ${draft.id} v${draft.version} ${draft.body ? 'の本文を確認' : 'の承認を記録'}`))
+                  .setCustomId(`p2:gov:${draft.hasBody ? 'review' : 'approve'}:${draft.id}:${draft.version}`)
+                  .setLabel(clampLabel(`下書き ${draft.id} v${draft.version} ${draft.hasBody ? 'の本文を確認' : 'の承認を記録'}`))
                   .setStyle(ButtonStyle.Success)
                   .setDisabled(draft.authorId === actor.userId),
               ),
@@ -222,10 +247,12 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
 
       if (input.customId.startsWith('p2:gov:review:')) {
         const [, , , id, version] = input.customId.split(':');
-        const drafts = await config.governance.listDrafts(actor);
-        const draft = drafts.find(d => d.id === id && d.version === Number(version));
+        const [draft] = await config.governance.listDrafts(actor, {
+          kind:'review', id:id ?? '', version:Number(version),
+        });
         const now = config.clock.now().getTime();
-        if (!draft?.body || draft.approved || draft.authorId === actor.userId || draft.expiresAt <= now) {
+        if (!draft?.body || draft.approved || draft.revoked || draft.authorId === actor.userId ||
+            draft.expiresAt <= now || !authorEligible(draft.authorId)) {
           await input.editReply({ content: 'この版は承認できません。一覧を開き直してください。', allowedMentions: QUIET });
           return;
         }
@@ -243,7 +270,7 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
             '承認した本文だけが保守先の受領対象になります。実行やマージは許可されません。'].join('\n'),
           components: [new ActionRowBuilder<ButtonBuilder>().addComponents(button)], allowedMentions: QUIET,
         });
-        confirmations.set(nonce, { actor: actor.userId, id: draft.id, version: draft.version,
+        confirmations.set(nonce, { actor: actor.userId, author: draft.authorId, id: draft.id, version: draft.version,
           body: draft.body, expiresAt: draft.expiresAt });
         return;
       }
@@ -255,7 +282,8 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         const key = parts[5];
         const review = key ? confirmations.get(key) : undefined;
         if (parts.length === 6 && (!review || review.actor !== actor.userId || review.id !== draftId ||
-            review.version !== version || review.expiresAt <= config.clock.now().getTime())) {
+            review.version !== version || review.expiresAt <= config.clock.now().getTime() ||
+            !authorEligible(review.author))) {
           await input.editReply({ content: '確認が失効しました。本文を確認し直してください。', allowedMentions: QUIET });
           return;
         }

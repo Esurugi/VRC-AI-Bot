@@ -364,6 +364,11 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       guildId,
       maintenanceRoleIds: phase2Settings.maintenance.roleIds,
       draftTtlMs: phase2Settings.maintenance.draftTtlMs,
+      hasCachedRole(authorId) {
+        const member = gateway.getClient().guilds.cache.get(guildId)?.members?.cache?.get(authorId);
+        if (!member) return undefined;
+        return phase2Settings.maintenance.roleIds.some(role => member.roles.cache.has(role));
+      },
       governance,
       clock,
     });

@@ -36,7 +36,10 @@ function copyApproved(source: Database.Database, inbox: Database.Database, guild
 }
 
 export function receiveApproved(sourcePath: string, inboxPath: string, guildId: string) {
-  if (!sourcePath || !inboxPath || !/^[1-9]\d{16,19}$/u.test(guildId) || resolve(sourcePath) === resolve(inboxPath)) {
+  // The SQLite adapter trims file names. Reject aliases before either database is opened.
+  const unsafe = (name: string) => !name || name !== name.trim() || name.includes('\0') ||
+    /^(?::memory:|file:)/iu.test(name) || /[. ]$/u.test(name);
+  if (unsafe(sourcePath) || unsafe(inboxPath) || !/^[1-9]\d{16,19}$/u.test(guildId) || resolve(sourcePath) === resolve(inboxPath)) {
     return Result.err('送信元・別の受取先・サーバーを指定してください。');
   }
   try {
@@ -49,6 +52,8 @@ export function receiveApproved(sourcePath: string, inboxPath: string, guildId: 
     try {
       const inbox = new Database(inboxPath);
       try {
+        const table = inbox.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name<>'received_requests' LIMIT 1").get();
+        if (table) return Result.err('受取専用のデータベースを指定してください。');
         return Result.ok(copyApproved(source, inbox, guildId));
       } finally { inbox.close(); }
     } finally { source.close(); }
