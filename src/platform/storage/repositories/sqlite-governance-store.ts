@@ -1,7 +1,9 @@
+import { MaintenancePaused, RevocationJournal } from './maintenance-revocations.js';
 import type Database from 'better-sqlite3';
 import type {
   GovernanceDraft,
   GovernanceDraftRecord,
+  DraftView,
   GovernanceIncidentRecord,
   GovernanceStore,
   PrivateApprovalRecordedEffect,
@@ -9,6 +11,9 @@ import type {
 import type { SqliteClient } from '../sqlite-client.js';
 
 interface DraftRow {
+  body: string | null;
+  revoked: number;
+  has_body: number;
   guild_id: string;
   draft_id: string;
   author_id: string;
@@ -43,10 +48,28 @@ function activeIncidentCount(db: Database.Database, guildId: string, userId: str
 }
 
 export class SqliteGovernanceStore implements GovernanceStore {
-  constructor(private readonly client: SqliteClient) {}
+  private readonly revocations: RevocationJournal;
+  constructor(private readonly client: SqliteClient) {
+    this.revocations = new RevocationJournal(client.getDatabase());
+  }
+
+  // Do not queue a maintenance write behind another writer on the interaction loop.
+  private writeMaintenance<T>(fn: (db: Database.Database) => T): T {
+    this.revocations.reconcile();
+    const db = this.client.getDatabase();
+    const wait = db.pragma('busy_timeout', {simple:true}) as number;
+    db.pragma('busy_timeout = 0');
+    try {
+      return db.transaction(() => fn(db)).immediate();
+    } catch (error) {
+      const code = (error as {code?: string}).code;
+      if (code === 'SQLITE_BUSY' || code === 'SQLITE_LOCKED') throw new MaintenancePaused();
+      throw error;
+    } finally { db.pragma('busy_timeout = ' + wait); }
+  }
 
   registerDraft(draft: GovernanceDraft, nowMs: number): void {
-    unwrapTx(this.client, (db) => {
+    this.writeMaintenance((db) => {
       const existing = db
         .prepare('SELECT author_id, version FROM governance_drafts WHERE guild_id = ? AND draft_id = ?')
         .get(draft.guildId, draft.id) as { author_id: string; version: number } | undefined;
@@ -55,14 +78,14 @@ export class SqliteGovernanceStore implements GovernanceStore {
           throw new Error('作成者の変更または版の上書きはできません。');
         }
         db.prepare(
-          'UPDATE governance_drafts SET version = ?, scope = ?, expires_at_ms = ?, created_at_ms = ? ' +
+          'UPDATE governance_drafts SET revoked = 0, version = ?, scope = ?, expires_at_ms = ?, created_at_ms = ?, body = ? ' +
             'WHERE guild_id = ? AND draft_id = ?',
-        ).run(draft.version, draft.scope, Math.trunc(draft.expiresAt), Math.trunc(nowMs), draft.guildId, draft.id);
+        ).run(draft.version, draft.scope, Math.trunc(draft.expiresAt), Math.trunc(nowMs), draft.body ?? null, draft.guildId, draft.id);
         return;
       }
       db.prepare(
-        'INSERT INTO governance_drafts (guild_id, draft_id, author_id, version, scope, expires_at_ms, created_at_ms) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO governance_drafts (guild_id, draft_id, author_id, version, scope, expires_at_ms, created_at_ms, body) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         draft.guildId,
         draft.id,
@@ -71,11 +94,13 @@ export class SqliteGovernanceStore implements GovernanceStore {
         draft.scope,
         Math.trunc(draft.expiresAt),
         Math.trunc(nowMs),
+        draft.body ?? null,
       );
     });
   }
 
   recordApproval(params: {
+    reviewedBody?: string;
     guildId: string;
     draftId: string;
     version: number;
@@ -84,15 +109,18 @@ export class SqliteGovernanceStore implements GovernanceStore {
     actorId: string;
     nowMs: number;
   }): { status: 'denied' | 'duplicate' | 'approved'; decision?: PrivateApprovalRecordedEffect } {
-    return unwrapTx(this.client, (db) => {
+    return this.writeMaintenance((db) => {
       const draft = db
         .prepare(
-          'SELECT guild_id, draft_id, author_id, version, scope, expires_at_ms ' +
+          'SELECT guild_id, draft_id, author_id, version, scope, expires_at_ms, body, revoked ' +
             'FROM governance_drafts WHERE guild_id = ? AND draft_id = ?',
         )
         .get(params.guildId, params.draftId) as DraftRow | undefined;
       if (
         !draft ||
+        draft.revoked !== 0 ||
+        this.revocations.isPending(params.guildId, params.draftId, params.version) ||
+        (draft.body ?? undefined) !== params.reviewedBody ||
         params.actorId === draft.author_id ||
         params.scope !== draft.scope ||
         params.version !== draft.version ||
@@ -111,9 +139,9 @@ export class SqliteGovernanceStore implements GovernanceStore {
       if (duplicate) return { status: 'duplicate' };
 
       db.prepare(
-        'INSERT INTO governance_approvals (guild_id, draft_id, version, event_id, actor_id, approved_at_ms) ' +
-          'VALUES (?, ?, ?, ?, ?, ?)',
-      ).run(params.guildId, draft.draft_id, draft.version, params.eventId, params.actorId, Math.trunc(params.nowMs));
+        'INSERT INTO governance_approvals (guild_id, draft_id, version, event_id, actor_id, approved_at_ms, body) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(params.guildId, draft.draft_id, draft.version, params.eventId, params.actorId, Math.trunc(params.nowMs), draft.body);
 
       return {
         status: 'approved',
@@ -212,27 +240,41 @@ export class SqliteGovernanceStore implements GovernanceStore {
     });
   }
 
-  listDrafts(guildId: string): GovernanceDraftRecord[] {
+  revokePending(guildId: string, authorId: string) {
+    this.revocations.revoke(guildId, authorId);
+  }
+
+  listDrafts(guildId: string, view?: DraftView): GovernanceDraftRecord[] {
+    const pending = this.revocations.reconcile(false, true) ?? [];
     return this.client.read((db) => {
-      const drafts = db
-        .prepare(
-          'SELECT d.guild_id, d.draft_id, d.author_id, d.version, d.scope, d.expires_at_ms, a.actor_id AS approved_by ' +
-            'FROM governance_drafts d ' +
-            'LEFT JOIN governance_approvals a ON a.guild_id = d.guild_id AND a.draft_id = d.draft_id AND a.version = d.version ' +
-            'WHERE d.guild_id = ? ' +
-            'ORDER BY (a.actor_id IS NOT NULL) ASC, d.created_at_ms DESC, d.draft_id ASC LIMIT 50',
-        )
-        .all(guildId) as (DraftRow & { approved_by: string | null })[];
-      return drafts.map((row) => ({
-        id: row.draft_id,
-        guildId: row.guild_id,
-        authorId: row.author_id,
-        version: row.version,
-        scope: row.scope,
-        expiresAt: row.expires_at_ms,
-        approved: row.approved_by !== null,
-        ...(row.approved_by !== null ? { approvedBy: row.approved_by } : {}),
-      }));
+      // Keyset pagination is stable when a new draft arrives. Fetch a body only for its own review.
+      const detail = view?.kind === 'review';
+      const clause = detail ? 'AND d.draft_id=? AND d.version=?'
+        : view?.kind === 'page' ? 'AND d.draft_id>? ORDER BY d.draft_id LIMIT 5'
+        : 'ORDER BY (a.actor_id IS NOT NULL), d.created_at_ms DESC, d.draft_id LIMIT 50';
+      const params = detail ? [view.id, view.version] : view?.kind === 'page' ? [view.after] : [];
+      const drafts = db.prepare(`SELECT d.guild_id, d.draft_id, d.author_id, d.version, d.scope, d.expires_at_ms,
+        d.revoked, d.body IS NOT NULL AS has_body, ${detail ? 'd.body' : 'NULL'} AS body, a.actor_id AS approved_by
+        FROM governance_drafts d LEFT JOIN governance_approvals a ON a.guild_id=d.guild_id
+          AND a.draft_id=d.draft_id AND a.version=d.version WHERE d.guild_id=? ${clause}`)
+        .all(guildId, ...params) as (DraftRow & { approved_by: string | null })[];
+      return drafts.map((row) => {
+        const revoked = row.revoked !== 0 || pending.some(k => k.guild_id === guildId &&
+          k.draft_id === row.draft_id && k.version === row.version);
+        return {
+          id: row.draft_id,
+          guildId: row.guild_id,
+          authorId: row.author_id,
+          version: row.version,
+          scope: row.scope,
+          expiresAt: row.expires_at_ms,
+          ...(revoked ? { revoked:true } : {}),
+          ...(row.has_body ? { hasBody:true } : {}),
+          ...(!revoked && row.body !== null ? { body: row.body } : {}),
+          approved: row.approved_by !== null,
+          ...(row.approved_by !== null ? { approvedBy: row.approved_by } : {}),
+        };
+      });
     });
   }
 

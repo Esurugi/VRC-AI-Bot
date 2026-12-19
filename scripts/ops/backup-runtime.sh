@@ -24,6 +24,21 @@ sha256_or_empty() {
   fi
 }
 
+# Keep the revocation journal with the source. Pause maintenance activity
+# when taking a recovery point across multiple SQLite files.
+revocation_source="${BOT_DB_PATH}.revocations.sqlite"
+revocation_backup=""
+revocation_status="absent"
+revocation_sha256=""
+if [ -e "${revocation_source}" ] || [ -L "${revocation_source}" ]; then
+  test -f "${revocation_source}" && test ! -L "${revocation_source}" || exit 1
+  revocation_backup="${backup_dir}/bot.sqlite.revocations.sqlite"
+  sqlite3 -readonly "${revocation_source}" ".backup '${revocation_backup}'"
+  sqlite3 -readonly "${revocation_backup}" 'SELECT guild_id,draft_id,version FROM pending_revocations LIMIT 0;'
+  revocation_status="ok"
+  revocation_sha256="$(sha256_or_empty "${revocation_backup}")"
+fi
+
 # SQLite backup using .backup command (online, consistent)
 db_backup=""
 db_status="missing"
@@ -59,6 +74,11 @@ cat > "${manifest_path}" <<EOF
     "status": "$(json_escape "${db_status}")",
     "sha256": "$(json_escape "${db_sha256}")",
     "method": "sqlite online backup via .backup"
+  },
+  "pending_revocations": {
+    "artifact": "$(json_escape "${revocation_backup}")",
+    "status": "$(json_escape "${revocation_status}")",
+    "sha256": "$(json_escape "${revocation_sha256}")"
   },
   "config": {
     "source": "$(json_escape "${CONFIG_DIR}")",

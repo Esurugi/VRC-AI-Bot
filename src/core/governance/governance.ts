@@ -11,6 +11,7 @@ export interface GovernanceActor {
 }
 
 export interface GovernanceDraft {
+  readonly body?: string;
   readonly id: string;
   readonly guildId: string;
   readonly authorId: string;
@@ -19,7 +20,13 @@ export interface GovernanceDraft {
   readonly expiresAt: number;
 }
 
+export type DraftView =
+  | { kind: 'page'; after: string }
+  | { kind: 'review'; id: string; version: number };
+
 export interface GovernanceDraftRecord extends GovernanceDraft {
+  readonly hasBody?: boolean;
+  readonly revoked?: boolean;
   readonly approved: boolean;
   readonly approvedBy?: string;
 }
@@ -38,6 +45,7 @@ export interface GovernancePostInput {
 }
 
 export interface GovernanceApproveInput {
+  readonly reviewedBody?: string;
   readonly eventId: string;
   readonly draftId: string;
   readonly version: number;
@@ -80,6 +88,7 @@ export type GovernanceCaseResult = GovernanceReply;
 export interface GovernanceStore {
   registerDraft(draft: GovernanceDraft, nowMs: number): void;
   recordApproval(params: {
+    reviewedBody?: string;
     guildId: string;
     draftId: string;
     version: number;
@@ -103,7 +112,8 @@ export interface GovernanceStore {
     undo: boolean;
     nowMs: number;
   }): { found: boolean; duplicate: boolean; eventId?: string; caseId?: string; activeCount: number };
-  listDrafts(guildId: string): GovernanceDraftRecord[];
+  revokePending(guildId: string, authorId: string): void;
+  listDrafts(guildId: string, view?: DraftView): GovernanceDraftRecord[];
   listIncidents(guildId: string): GovernanceIncidentRecord[];
 }
 
@@ -121,7 +131,8 @@ export interface GovernanceService {
   approve(actor: GovernanceActor, input: GovernanceApproveInput): Promise<GovernanceReply>;
   inspect(actor: GovernanceActor, target: GovernanceCaseTarget): Promise<GovernanceReply>;
   undo(actor: GovernanceActor, target: GovernanceCaseTarget): Promise<GovernanceReply>;
-  listDrafts(actor: GovernanceActor): Promise<GovernanceDraftRecord[]>;
+  revokePending(guildId: string, authorId: string): void;
+  listDrafts(actor: GovernanceActor, view?: DraftView): GovernanceDraftRecord[];
   listIncidents(actor: GovernanceActor): Promise<GovernanceIncidentRecord[]>;
 }
 
@@ -156,6 +167,7 @@ function requestsBypass(text: string): boolean {
 
 export function createInMemoryGovernanceStore(): GovernanceStore {
   const drafts = new Map<string, GovernanceDraft>();
+  const revoked = new Set<string>();
   const approvals = new Map<string, PrivateApprovalRecordedEffect>();
   const approvedEvents = new Set<string>();
   const posts = new Map<string, string | null>();
@@ -173,10 +185,12 @@ export function createInMemoryGovernanceStore(): GovernanceStore {
       drafts.set(id, { ...draft });
     },
 
-    recordApproval({ guildId, draftId, version, scope, eventId, actorId, nowMs }) {
+    recordApproval({ guildId, draftId, version, scope, eventId, actorId, nowMs, reviewedBody }) {
       const draft = drafts.get(key(guildId, draftId));
       if (
         !draft ||
+        revoked.has(key(guildId, draft.id, String(version))) ||
+        draft.body !== reviewedBody ||
         actorId === draft.authorId ||
         scope !== draft.scope ||
         version !== draft.version ||
@@ -246,18 +260,33 @@ export function createInMemoryGovernanceStore(): GovernanceStore {
       };
     },
 
-    listDrafts(guildId) {
+    revokePending(guildId, authorId) {
+      for (const draft of drafts.values()) {
+        if (draft.guildId !== guildId || draft.authorId !== authorId) continue;
+        const revision = key(guildId, draft.id, String(draft.version));
+        if (!approvals.has(revision)) revoked.add(revision);
+      }
+    },
+    listDrafts(guildId, view) {
       const list: GovernanceDraftRecord[] = [];
       for (const draft of drafts.values()) {
         if (draft.guildId !== guildId) continue;
+        if (view?.kind === 'page' && draft.id <= view.after) continue;
+        if (view?.kind === 'review' && (draft.id !== view.id || draft.version !== view.version)) continue;
         const approval = approvals.get(key(draft.guildId, draft.id, String(draft.version)));
+        const { body, ...metadata } = draft;
         list.push({
-          ...draft,
+          ...metadata,
+          ...(body && view?.kind === 'review' ? { body } : {}),
+          ...(body ? { hasBody:true } : {}),
+          ...(revoked.has(key(guildId, draft.id, String(draft.version))) ? { revoked:true } : {}),
           approved: !!approval,
           ...(approval ? { approvedBy: approval.actorId } : {}),
         });
       }
-      return list;
+      return view?.kind === 'page'
+        ? list.sort((a,b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0).slice(0,5)
+        : list;
     },
 
     listIncidents(guildId) {
@@ -337,6 +366,8 @@ export function createGovernance(options: GovernanceOptions): GovernanceService 
     async registerDraft(draft: GovernanceDraft): Promise<void> {
       if (
         !validDraftId(draft.id) ||
+        (draft.body !== undefined && (typeof draft.body !== 'string' || !draft.body.trim() ||
+          draft.body.length > 1200 || /\u0000|\x60{3}/u.test(draft.body))) ||
         !validId(draft.guildId) ||
         !validId(draft.authorId) ||
         draft.scope !== 'private-draft' ||
@@ -352,6 +383,7 @@ export function createGovernance(options: GovernanceOptions): GovernanceService 
     async approve(actor: GovernanceActor, request: GovernanceApproveInput): Promise<GovernanceReply> {
       if (!operator(actor) || !validId(request.eventId) || !validId(request.draftId)) return denied();
       const result = store.recordApproval({
+        ...(request.reviewedBody !== undefined ? { reviewedBody: request.reviewedBody } : {}),
         guildId: actor.guildId,
         draftId: request.draftId,
         version: request.version,
@@ -409,8 +441,9 @@ export function createGovernance(options: GovernanceOptions): GovernanceService 
     async undo(actor: GovernanceActor, target: GovernanceCaseTarget) {
       return review(actor, target, true);
     },
-    async listDrafts(actor: GovernanceActor) {
-      return operator(actor) ? store.listDrafts(actor.guildId) : [];
+    revokePending(guildId, authorId) { store.revokePending(guildId, authorId); },
+    listDrafts(actor: GovernanceActor, view?: DraftView) {
+      return operator(actor) ? store.listDrafts(actor.guildId, view) : [];
     },
     async listIncidents(actor: GovernanceActor) {
       return operator(actor) ? store.listIncidents(actor.guildId) : [];

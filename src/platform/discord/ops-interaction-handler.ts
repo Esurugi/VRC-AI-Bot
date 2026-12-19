@@ -157,6 +157,7 @@ export function createHandler(
         if (ch?.type !== ChannelType.GuildText || ch.guildId !== config.guildId) return null;
         return ch;
       } catch {
+        logger.warn('[Ops] チャンネルを照合できなかったため操作を取りやめました。');
         return null;
       }
     };
@@ -190,10 +191,13 @@ export function createHandler(
       isOperator, getText, privateApplicant, resolvePrivateTicket, replyNow, reject,
     };
 
+    let review: ReturnType<Phase2GovernanceUiHandler['watchAccess']> | undefined;
     try {
       if ((isBtn || isSelect) && input.message.author.id !== bot) {
         return await reject('component', 'foreign_message', 'Bot 以外のメッセージからの操作は受け付けられません。');
       }
+
+      if ((isBtn || isModal) && phase2Ui?.canHandle(input.customId)) review = phase2Ui.watchAccess(input);
 
       // ---- Modal-opening interactions MUST call showModal() before deferReply() ----
       if (isBtn && phase2Ui && await phase2Ui.handleModalTrigger(input)) return;
@@ -222,6 +226,11 @@ export function createHandler(
 
       // ---- Standard Ephemeral interactions ----
       await input.deferReply({ flags: MessageFlags.Ephemeral });
+
+      if (review && !review.valid) {
+        await input.editReply({ content: 'この操作は Phase 2 保守・審査ロールを持つ運営メンバーのみ実行できます。', allowedMentions: quiet });
+        return;
+      }
 
       const executeDateAction = async (action: Exclude<DateMenuAction, 'meetup'>, date: IsoDate) => {
         switch (action) {
@@ -402,12 +411,20 @@ export function createHandler(
         ? String(code)
         : error instanceof Error ? error.name : 'unknown';
       logger.error(`[Ops] Interaction error: code=${errTag} guild=${config.guildId} channel=${channelId} user=${user}`);
-      const fallback = '処理中に予期しないエラーが発生しました。再操作の前に最新の状態を確認してください。';
+      const fallback = error instanceof Error && error.name === 'MaintenancePaused'
+        ? '保守承認を一時停止しました。運営が失効記録と本体DBを照合し、書き込みを復旧してから再操作してください。'
+        : '処理中に予期しないエラーが発生しました。再操作の前に最新の状態を確認してください。';
       if (input.deferred || input.replied) {
-        await input.editReply({ content: fallback, allowedMentions: quiet }).catch(() => undefined);
+        await input.editReply({ content: fallback, allowedMentions: quiet }).catch(() => {
+          logger.warn('[Ops] 非公開のエラー案内を送信できませんでした。');
+        });
       } else {
-        await input.reply({ content: fallback, flags: MessageFlags.Ephemeral, allowedMentions: quiet }).catch(() => undefined);
+        await input.reply({ content: fallback, flags: MessageFlags.Ephemeral, allowedMentions: quiet }).catch(() => {
+          logger.warn('[Ops] 非公開のエラー案内を送信できませんでした。');
+        });
       }
+    } finally {
+      review?.close();
     }
   };
 }
