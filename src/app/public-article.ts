@@ -38,7 +38,7 @@ function supports(name: string, intent: string, text: string) {
     }
     const inconsistent = /(?:誤り|誤記|調整中|未確定|ではありません|だったが|昨年|前回|未定|記載なし|不明|ではな|ではありま|じゃな|取消|取り消|撤回|変更前|後日|[?？])/u.test(topic);
     if (inconsistent || sentence.length > 480) {
-      if (revision || /(?:上限|定員|人数|参加費|料金|条件|参加方法|日時|誤り|ではあり|ではな|訂正)/u.test(topic)) selected = undefined;
+      selected = undefined;
       previous = '';
       continue;
     }
@@ -54,7 +54,7 @@ function supports(name: string, intent: string, text: string) {
       : intent === '参加方法' ? /^(?:参加方法|参加するには|申込|申し込)/u.test(field)
       : count || amendedCount || /^(?:参加条件|必要|対象者)/u.test(field);
     const labeled = /^(?:参加(?:定員|人数|条件|費|方法)|開催日)/u.test(field);
-    if (supported && (direct || !previous || labeled || previous.startsWith(name) || correcting)) {
+    if (supported && (direct || selected || !previous || labeled || previous.startsWith(name) || correcting)) {
       const quote = direct || !previous || !previous.startsWith(name) ? sentence : previous + '。' + sentence;
       if (selected && selected !== quote && !correcting) ambiguous = true;
       selected = quote.length <= 480 ? quote : sentence;
