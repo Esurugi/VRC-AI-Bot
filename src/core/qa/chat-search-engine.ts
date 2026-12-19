@@ -387,7 +387,10 @@ export class ChatSearchEngine {
     );
     compiledQueryStr = compiled.query;
 
+    const questionPlatform = /\bquest\s*(?:air\s*)?link\b/iu.test(trigger.text)
+      ? 'PC' : bound.explicitPlatformOverride;
     const evOut = await acquireVerifiedEvidence({
+      ...(questionPlatform ? { questionPlatform } : {}),
       guildId: trigger.guildId,
       channelId: trigger.channelId,
       candidate: selectedCandidate,

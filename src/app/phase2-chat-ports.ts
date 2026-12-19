@@ -196,27 +196,24 @@ export function buildAnswerLlmClient(
 
 export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort {
   return {
-    lookup: async ({ guildId, channelId, query, platform, version }) => {
+    lookup: async ({ guildId, channelId, query, platform, version, nowMs, maxAgeMs }) => {
       const recalled = await knowledge.recall({
         guildId,
         channelId,
         userId: 'system-fts',
-        query,
+        query: query.replace(/\((llama\.cpp) Q[0-9]_K(?:_[MSL])?\)/iu, '$1 ' + (version ?? 'Q4_K_M')),
+        ...(platform ? { platform } : {}),
+        ...(version ? { version } : {}),
+        accept(text, fetchedAt) {
+          const age = nowMs - Date.parse(fetchedAt);
+          return age >= 0 && age <= maxAgeMs && extractConditionFootnotes(text).length > 0;
+        },
         mode: 'research',
         destination: 'public',
         allowedChannels: [],
         limit: 20,
       });
-      return recalled.externalEvidence.filter(ev => {
-        // A saved excerpt for the other platform must not override a correction.
-        const text = [ev.title, ev.text].join(' ');
-        if (version && !text.toLowerCase().includes(version.toLowerCase())) return false;
-        const pc = /\bpc(?:vr)?\b|デスクトップ|quest\s*link/iu.test(text);
-        const mobile = /quest(?!\s*link)|android|mobile|モバイル/iu.test(text);
-        if (platform === 'PC') return pc && !mobile;
-        if (platform === 'Quest') return mobile && !pc;
-        return true;
-      }).map((ev) => ({
+      return recalled.externalEvidence.map((ev) => ({
         url: ev.sourceUrl,
         title: ev.title ?? '保存済み公開知見',
         body: ev.text,

@@ -39,6 +39,7 @@ export function selectPreferredSearchHit(
 }
 
 export interface EvidenceLookupParams {
+  readonly questionPlatform?: string;
   readonly guildId: string;
   readonly channelId: string;
   readonly candidate: TopicCandidate;
@@ -91,7 +92,8 @@ export async function acquireVerifiedEvidence(
     guildId: params.guildId,
     channelId: params.channelId,
     query: params.compiled.entity,
-    ...(params.candidate.platform ? { platform: params.candidate.platform } : {}),
+    ...(params.questionPlatform ? { platform: params.questionPlatform }
+      : params.candidate.platform ? { platform: params.candidate.platform } : {}),
     ...(params.candidate.version ? { version: params.candidate.version } : {}),
     maxAgeMs: params.ftsMaxAgeMs,
     nowMs: params.nowMs(),

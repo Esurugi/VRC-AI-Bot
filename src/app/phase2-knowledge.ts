@@ -1,3 +1,4 @@
+import { findExcerpt, termPattern, type KnowledgeConditions } from './knowledge-excerpt.js';
 import { createHash } from 'node:crypto';
 import type { SqliteClient } from '../platform/storage/sqlite-client.js';
 
@@ -31,7 +32,7 @@ export interface KnowledgeSave extends Context {
 }
 export type KnowledgeSaveInput = KnowledgeSave;
 
-export interface KnowledgeRecall extends Context {
+export interface KnowledgeRecall extends Context, KnowledgeConditions {
   query: string;
   mode: 'chat' | 'named' | 'research';
   destination: 'public' | 'limited';
@@ -133,28 +134,7 @@ function matchingWords(q: string) {
     params.push(word, word);
   }
   const join = indexed.length ? ' JOIN knowledge_fts ON knowledge_fts.rowid=d.id ' : ' ';
-  return { join, match: clauses.join(' AND '), params, words };
-}
-
-// Prefer a contiguous quotation that contains as many of the search terms as possible.
-function excerpt(body: string, words: readonly string[]) {
-  const width = 480;
-  if (body.length <= width) return body;
-  const text = body.toLowerCase();
-  const terms = words.map(w => w.toLowerCase());
-  let best = 0, score = 0;
-  for (const term of terms) {
-    let offset = text.indexOf(term);
-    while (offset !== -1) {
-      const start = Math.max(0, offset - 80);
-      const window = text.slice(start, start + width);
-      const hits = terms.filter(key => window.includes(key)).length;
-      if (hits > score) { best = start; score = hits; }
-      if (score === terms.length) return body.slice(best, best + width);
-      offset = text.indexOf(term, offset + 240);
-    }
-  }
-  return body.slice(best, best + width);
+  return { join, match: clauses.join(' AND '), params, patterns: words.map(termPattern) };
 }
 
 // The caller supplies trusted, freshly resolved guild, visibility and permission context,
@@ -207,24 +187,24 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
       x.destination === 'limited' &&
       Array.isArray(x.allowedChannels) &&
       x.allowedChannels.includes(x.channelId);
-    // Do not use global rank/statistics across guilds. The window count is over visible matches.
-    const { join, match, params, words } = matchingWords(q);
+    // Apply visibility in SQL, then exact term, platform and age constraints before counting or limiting.
+    const { join, match, params, patterns } = matchingWords(q);
     const rows = db
       .prepare(
-        'SELECT d.source_url,d.title,d.body,d.scope,d.fetched_at,count(*) OVER () AS total FROM knowledge_documents d' +
+        'SELECT d.source_url,d.title,d.body,d.scope,d.fetched_at FROM knowledge_documents d' +
           join +
           "WHERE d.guild_id=? AND (d.scope='public' OR (d.scope='limited' AND ?=1 AND d.channel_id=?)) AND " +
           match +
-          ' ORDER BY d.fetched_at DESC,d.id DESC LIMIT ?',
+          ' ORDER BY d.fetched_at DESC,d.id DESC',
       )
-      .all(x.guildId, local ? 1 : 0, x.channelId, ...params, Math.min(20, x.limit)) as (SourceRow & {
-      total: number;
-    })[];
+      .iterate(x.guildId, local ? 1 : 0, x.channelId, ...params) as Iterable<SourceRow>;
     const result = empty();
-    result.total = rows[0]?.total ?? 0;
     const lines: string[] = [];
     for (const row of rows) {
-      const text = excerpt(row.body, words);
+      const text = findExcerpt(row.title, row.body, patterns, x, row.fetched_at);
+      if (text === undefined) continue;
+      result.total++;
+      if (result.sources.length >= Math.min(20, x.limit)) continue;
       result.sources.push(row.source_url);
       lines.push(row.title + '：' + text + '\n' + row.source_url);
       if (row.scope === 'public' && x.mode === 'research') {
