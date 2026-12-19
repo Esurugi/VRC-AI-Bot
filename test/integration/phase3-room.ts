@@ -46,6 +46,7 @@ function createRoom(dbPath: string) {
   const traces: ChatSearchTrace[] = [];
   const searches: string[] = [];
   const prompts: string[] = [];
+  const httpFailures: number[] = [];
   const weekly: MessageCreateOptions[] = [];
   const warnings: string[] = [];
   const controls = { visible: true, canRead: true, canSend: true, failModel: false, onSearch: async () => {} };
@@ -63,7 +64,8 @@ function createRoom(dbPath: string) {
     const isThread = id === thread;
     return {
       id, guildId: guild, type: isThread ? ChannelType.PublicThread : ChannelType.GuildText,
-      isThread: () => isThread, parentId: isThread ? room : null, permissionsFor,
+      isThread: () => isThread, parentId: isThread ? room : null,
+      permissionsFor: isThread ? () => ({ has: () => true }) : permissionsFor,
       send: async (payload: MessageCreateOptions) => {
         (id === config.schedule.announceChannelId ? weekly : sent).push(payload);
         return { id: 'ack-' + ++sequence };
@@ -117,7 +119,10 @@ function createRoom(dbPath: string) {
       fetchImpl: async (_input, opts) => {
         const prompt = String(opts?.body);
         prompts.push(prompt);
-        if (controls.failModel) return new Response('', { status: 429 });
+        if (controls.failModel) {
+          httpFailures.push(429);
+          return new Response('', { status: 429 });
+        }
         const content = prompt.includes('hard limit') ? 'Quest単体だと、表示を戻しても上限を超えた揺れ物は戻らないよ。'
           : prompt.includes('初めて') ? '初LT、おつかれ！' : 'おはよう！';
         return Response.json({ model: 'fixture/model:free', choices: [{ message: { content }, finish_reason: 'stop' }] });
@@ -136,6 +141,6 @@ function createRoom(dbPath: string) {
     await new Promise<void>(resolve => setImmediate(resolve));
     return traces[before];
   }
-  return { boot, close, message, receive, controls, events, sent, weekly, searches, prompts, traces, warnings,
+  return { boot, close, message, receive, controls, events, sent, weekly, searches, prompts, traces, warnings, httpFailures,
     controller: () => app.runtime.chatSearchController!, advance: (ms: number) => { now += ms; } };
 }

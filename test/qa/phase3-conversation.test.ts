@@ -326,6 +326,21 @@ test('保護確認: 挨拶に具体的な事実の質問が併記されれば根
     roles: [],
   });
 });
+function assertPcAnswer(reply: string) {
+  const [body, ...references] = reply.split('\n出典: ');
+  assert.deepEqual(references, [PC_URL]);
+  assert.deepEqual(reply.match(/https?:\/\/\S+/gu), [PC_URL]);
+  assert.match(body!, /(?:PC版|PCVR|Link).*(?:上限|制限).*(?:かから|異な|違う)/iu);
+}
+
+test('出典の対照。PCの正答を通し、Questだけの回答、誤出典、二重出典を落とす', () => {
+  const cited = (body: string, url: string) => body + '\n出典: ' + url;
+  assertPcAnswer(cited(PC_ANSWER, PC_URL));
+  assert.throws(() => assertPcAnswer(cited(QUEST_ANSWER, PC_URL)), assert.AssertionError);
+  assert.throws(() => assertPcAnswer(cited(PC_ANSWER, QUEST_URL)), assert.AssertionError);
+  assert.throws(() => assertPcAnswer(cited(cited(PC_ANSWER, QUEST_URL), PC_URL)), assert.AssertionError);
+});
+
 // C2: VRC.03.01 / VRC.03.01-01
 test('C2: 直前の別話題に紛れた明確な返信と指示語でも、返信先とPCの条件で答える', async () => {
   // 前提: QuestのPhysBones質問とティラピコの回答があり、直前に無関係なKV技術談が挟まる。
@@ -347,8 +362,8 @@ test('C2: 直前の別話題に紛れた明確な返信と指示語でも、返�
   });
   assert.equal(run.trace.action, 'reply', `unexpected action (why=${run.trace.why})`);
   const reply = run.trace.replyText ?? '';
-  assert.ok(reply.includes(PC_URL), `reply must cite PC source: ${reply}`);
-  assert.ok(!reply.includes(QUEST_URL), `reply must not cite Quest source: ${reply}`);
+  assertPcAnswer(reply);
+  assert.deepEqual(run.trace.sourceUrls, [PC_URL]);
   assert.ok((run.trace.compiledQuery ?? '').match(/\bPC\b/iu), `query must target PC: ${run.trace.compiledQuery}`);
   assert.equal(run.searchQueries.length, 1);
   assert.match(run.searchQueries[0]!, /\bPC\b/iu);
@@ -378,8 +393,8 @@ test('C2: 指示語の疑問でも本人が直前に訂正した最新条件（P
   });
   assert.equal(run.trace.action, 'reply', `unexpected action (why=${run.trace.why})`);
   const reply = run.trace.replyText ?? '';
-  assert.ok(reply.includes(PC_URL), `reply must cite PC source: ${reply}`);
-  assert.ok(!reply.includes(QUEST_URL), `reply must not cite Quest source: ${reply}`);
+  assertPcAnswer(reply);
+  assert.deepEqual(run.trace.sourceUrls, [PC_URL]);
   assert.ok((run.trace.compiledQuery ?? '').match(/\bPC\b/iu), `query must target PC: ${run.trace.compiledQuery}`);
   assert.equal(run.searchQueries.length, 1);
   assert.match(run.searchQueries[0]!, /\bPC\b/iu);
