@@ -10,6 +10,7 @@ import type {
   TopicCandidate,
   VerifiedEvidence,
   VisibleFtsPort,
+  VisibleFtsHit,
 } from '../../ports/chat-search.js';
 import { matchesHost } from '../../shared/url-validation.js';
 import { extractPublishedDate, isSafeHttpsUrl } from './chat-search-reservations.js';
@@ -19,13 +20,10 @@ const ORIGINAL_DOMAINS = ['arxiv.org', 'github.com', 'raw.githubusercontent.com'
 
 function matchesExpectedSourceKind(url: string, expectedKind: 'official' | 'original' | 'practice'): boolean {
   if (expectedKind === 'practice') return true;
-  try {
-    const host = new URL(url).hostname;
-    const allowlist = expectedKind === 'official' ? OFFICIAL_DOMAINS : ORIGINAL_DOMAINS;
-    return allowlist.some((d) => matchesHost(host, d));
-  } catch {
-    return false;
-  }
+  if (!isSafeHttpsUrl(url)) return false;
+  const host = new URL(url).hostname;
+  const allowlist = expectedKind === 'official' ? OFFICIAL_DOMAINS : ORIGINAL_DOMAINS;
+  return allowlist.some((d) => matchesHost(host, d));
 }
 
 export function selectPreferredSearchHit(
@@ -42,6 +40,8 @@ export function selectPreferredSearchHit(
 }
 
 export interface EvidenceLookupParams {
+  readonly questionPlatform?: string;
+  readonly saved?: VisibleFtsHit;
   readonly guildId: string;
   readonly channelId: string;
   readonly candidate: TopicCandidate;
@@ -62,7 +62,7 @@ export interface EvidenceLookupParams {
 }
 
 export type EvidenceLookupOutcome =
-  | { readonly ok: true; readonly evidence: VerifiedEvidence }
+  | { readonly ok: true; readonly evidence: VerifiedEvidence; readonly isCurrent?: (now: number) => boolean }
   | { readonly ok: false; readonly abortSilent: true; readonly reason: string }
   | { readonly ok: false; readonly abortSilent: false; readonly reason: string };
 
@@ -90,10 +90,13 @@ export async function acquireVerifiedEvidence(
   // 1) Same-guild public FTS lookup within freshness TTL & with footnotes
   const tFts = params.nowMs();
   params.recordFtsCall();
-  const ftsHits = await params.fts.lookup({
+  const ftsHits = params.saved ? [params.saved] : await params.fts.lookup({
     guildId: params.guildId,
     channelId: params.channelId,
     query: params.compiled.entity,
+    ...(params.questionPlatform ? { platform: params.questionPlatform }
+      : params.candidate.platform ? { platform: params.candidate.platform } : {}),
+    ...(params.candidate.version ? { version: params.candidate.version } : {}),
     maxAgeMs: params.ftsMaxAgeMs,
     nowMs: params.nowMs(),
   });
@@ -104,7 +107,7 @@ export async function acquireVerifiedEvidence(
     return (
       Number.isFinite(age) &&
       age >= 0 &&
-      age <= params.ftsMaxAgeMs &&
+      (age <= params.ftsMaxAgeMs || h.isCurrent?.(params.nowMs())) &&
       isSafeHttpsUrl(h.url) &&
       h.body.trim().length > 0 &&
       h.footnotes.length > 0
@@ -114,6 +117,7 @@ export async function acquireVerifiedEvidence(
   if (freshFts) {
     return {
       ok: true,
+      ...(freshFts.isCurrent ? { isCurrent: freshFts.isCurrent } : {}),
       evidence: {
         evidenceId: 'ev-fts-1',
         url: freshFts.url,
@@ -127,6 +131,9 @@ export async function acquireVerifiedEvidence(
       },
     };
   }
+
+  // A topic identified only by a saved article may never expand into a web query.
+  if (params.saved) return { ok: false, abortSilent: true, reason: 'saved_article_unavailable' };
 
   // 2) Live Search (max 1)
   const beforeSearchFresh = params.checkFreshness(params.candidate);

@@ -1,3 +1,4 @@
+import { findExcerpt, termPattern, type KnowledgeConditions } from './knowledge-excerpt.js';
 import { createHash } from 'node:crypto';
 import type { SqliteClient } from '../platform/storage/sqlite-client.js';
 
@@ -31,7 +32,8 @@ export interface KnowledgeSave extends Context {
 }
 export type KnowledgeSaveInput = KnowledgeSave;
 
-export interface KnowledgeRecall extends Context {
+export interface KnowledgeRecall extends Context, KnowledgeConditions {
+  includeDocument?: (title: string) => boolean;
   query: string;
   mode: 'chat' | 'named' | 'research';
   destination: 'public' | 'limited';
@@ -41,6 +43,8 @@ export interface KnowledgeRecall extends Context {
 export type KnowledgeRecallInput = KnowledgeRecall;
 
 interface SourceRow {
+  id: number;
+  body_sha256: string;
   source_url: string;
   title: string;
   body: string;
@@ -52,10 +56,11 @@ export interface KnowledgeRecallResult {
   total: number;
   sources: string[];
   reply: string;
-  externalEvidence: Array<{ sourceUrl: string; text: string; title?: string; fetchedAt?: string }>;
+  externalEvidence: Array<{ sourceUrl: string; text: string; title?: string; fetchedAt?: string; isCurrent?: (now: number, maxAge: number) => boolean }>;
 }
 
 export interface KnowledgeService {
+  read(input: KnowledgeRecall): KnowledgeRecallResult;
   save(input: KnowledgeSave): Promise<{ status: 'saved' | 'not_saved' }>;
   recall(input: KnowledgeRecall): Promise<KnowledgeRecallResult>;
 }
@@ -117,6 +122,25 @@ async function retrieve(input: string, adapter: KnowledgeTransport) {
   return;
 }
 
+// FTS matches each term literally. Operators and quotes supplied by a caller are never syntax.
+function matchingWords(q: string) {
+  const words = [...new Set(q.split(/\s+/u))];
+  const indexed = words.filter(word => Array.from(word).length >= 3);
+  const short = words.filter(word => Array.from(word).length < 3);
+  const clauses: string[] = [];
+  const params: string[] = [];
+  if (indexed.length) {
+    clauses.push('knowledge_fts MATCH ?');
+    params.push(indexed.map(term => '"' + term.replaceAll('"', '""') + '"').join(' AND '));
+  }
+  for (const word of short) {
+    clauses.push('(instr(lower(d.title),lower(?)) > 0 OR instr(lower(d.body),lower(?)) > 0)');
+    params.push(word, word);
+  }
+  const join = indexed.length ? ' JOIN knowledge_fts ON knowledge_fts.rowid=d.id ' : ' ';
+  return { join, match: clauses.join(' AND '), params, patterns: words.map(termPattern) };
+}
+
 // The caller supplies trusted, freshly resolved guild, visibility and permission context,
 // never fields copied from a user's message. 'limited' represents one channel only.
 // An unknown document may be retained but never retrieved. No LT table joins.
@@ -149,7 +173,7 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     }
   }
 
-  async function recall(x: KnowledgeRecall): Promise<KnowledgeRecallResult> {
+  function read(x: KnowledgeRecall): KnowledgeRecallResult {
     const q = x.query.trim();
     if (
       !validContext(x) ||
@@ -167,30 +191,29 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
       x.destination === 'limited' &&
       Array.isArray(x.allowedChannels) &&
       x.allowedChannels.includes(x.channelId);
-    // Do not use global rank/statistics across guilds. The window count is over visible matches.
-    const long = Array.from(q).length >= 3;
-    const join = long ? ' JOIN knowledge_fts ON knowledge_fts.rowid=d.id ' : ' ';
-    const match = long ? 'knowledge_fts MATCH ?' : '(instr(d.title,?)>0 OR instr(d.body,?)>0)';
-    const params = long ? ['"' + q.replaceAll('"', '""') + '"'] : [q, q];
+    // Apply visibility in SQL, then exact term, platform and age constraints before counting or limiting.
+    const { join, match, params, patterns } = matchingWords(q);
     const rows = db
       .prepare(
-        'SELECT d.source_url,d.title,d.body,d.scope,d.fetched_at,count(*) OVER () AS total FROM knowledge_documents d' +
+        'SELECT d.id,d.body_sha256,d.source_url,d.title,d.body,d.scope,d.fetched_at FROM knowledge_documents d' +
           join +
           "WHERE d.guild_id=? AND (d.scope='public' OR (d.scope='limited' AND ?=1 AND d.channel_id=?)) AND " +
           match +
-          ' ORDER BY d.fetched_at DESC,d.id DESC LIMIT ?',
+          ' ORDER BY d.fetched_at DESC,d.id DESC',
       )
-      .all(x.guildId, local ? 1 : 0, x.channelId, ...params, Math.min(20, x.limit)) as (SourceRow & {
-      total: number;
-    })[];
+      .iterate(x.guildId, local ? 1 : 0, x.channelId, ...params) as Iterable<SourceRow>;
     const result = empty();
-    result.total = rows[0]?.total ?? 0;
     const lines: string[] = [];
-    const lowerQ = q.toLowerCase();
+    const seen = new Set<string>();
     for (const row of rows) {
-      const idx = row.body.toLowerCase().indexOf(lowerQ);
-      const offset = Math.max(0, (idx >= 0 ? idx : 0) - 80);
-      const text = row.body.slice(offset, offset + 480);
+      const key = row.scope + ':' + row.source_url;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (x.includeDocument && !x.includeDocument(row.title)) continue;
+      const text = findExcerpt(row.title, row.body, patterns, x, row.fetched_at);
+      if (text === undefined) continue;
+      result.total++;
+      if (result.sources.length >= Math.min(20, x.limit)) continue;
       result.sources.push(row.source_url);
       lines.push(row.title + '：' + text + '\n' + row.source_url);
       if (row.scope === 'public' && x.mode === 'research') {
@@ -199,6 +222,19 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
           text,
           title: row.title,
           fetchedAt: row.fetched_at,
+          isCurrent(now, maxAge) {
+            try {
+              const latest = db.prepare(`SELECT title,body_sha256,fetched_at FROM knowledge_documents
+                WHERE guild_id=? AND scope='public' AND source_url=? ORDER BY fetched_at DESC,id DESC LIMIT 1`)
+                .get(x.guildId, row.source_url) as SourceRow | undefined;
+              if (!latest || latest.title !== row.title || latest.body_sha256 !== row.body_sha256) return false;
+              const age = now - Date.parse(latest.fetched_at);
+              return age >= 0 && age <= maxAge;
+            } catch {
+              console.warn('[知見] 保存済み資料の公開状態を確認できなかったため使用を中止しました。');
+              return false;
+            }
+          },
         });
       }
     }
@@ -206,5 +242,5 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     return result;
   }
 
-  return { save, recall };
+  return { save, read, recall: async x => read(x) };
 }

@@ -27,6 +27,7 @@ import {
 } from '../platform/search/rustxng-search-provider.js';
 import type { DecisionPort, JevBudgetStore, SearchProvider, VisibleFtsPort } from '../ports/chat-search.js';
 import { Result, type Clock } from '../shared/types.js';
+import { matchPublicArticle } from './public-article.js';
 import type { KnowledgeService } from './phase2-knowledge.js';
 import type { EnabledPhase2Settings } from './phase2-settings.js';
 
@@ -196,23 +197,33 @@ export function buildAnswerLlmClient(
 
 export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort {
   return {
-    lookup: async ({ guildId, channelId, query }) => {
+    findArticle: (event, now, maxAge) => matchPublicArticle(knowledge, event, now, maxAge),
+    lookup: async ({ guildId, channelId, query, platform, version, nowMs, maxAgeMs }) => {
       const recalled = await knowledge.recall({
         guildId,
         channelId,
         userId: 'system-fts',
-        query,
+        query: query.replace(/\((llama\.cpp) Q[0-9]_K(?:_[MSL])?\)/iu, '$1 ' + (version ?? 'Q4_K_M')),
+        ...(platform ? { platform } : {}),
+        ...(version ? { version } : {}),
+        accept(text, fetchedAt) {
+          if (/physbones/iu.test(query) && !/physbones|show\s+avatar|揺れ物|\bPB\b/iu.test(text)) return false;
+          if (platform && /(?:人数|会場|来場者|講演|勉強会|大会|発表会|参加者|駐車場|写真の保存).{0,16}(?:上限|制限|定員)/u.test(text)) return false;
+          const age = nowMs - Date.parse(fetchedAt);
+          return age >= 0 && age <= maxAgeMs && extractConditionFootnotes(text).length > 0;
+        },
         mode: 'research',
         destination: 'public',
         allowedChannels: [],
-        limit: 3,
+        limit: 20,
       });
       return recalled.externalEvidence.map((ev) => ({
         url: ev.sourceUrl,
+        ...(ev.isCurrent ? { isCurrent: (clock: number) => ev.isCurrent!(clock, maxAgeMs) } : {}),
         title: ev.title ?? '保存済み公開知見',
         body: ev.text,
         fetchedAt: ev.fetchedAt ?? new Date(0).toISOString(),
-        footnotes: extractConditionFootnotes(ev.text),
+        footnotes: extractConditionFootnotes(ev.text).map(note => note.replace(/[\uD800-\uDBFF]$/u, '')),
         kind: classifySourceKind(ev.sourceUrl),
       }));
     },

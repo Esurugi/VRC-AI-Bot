@@ -168,6 +168,7 @@ export interface EvidenceReaderPort {
 }
 
 export interface VisibleFtsHit {
+  readonly isCurrent?: (now: number) => boolean;
   readonly url: string;
   readonly title: string;
   readonly body: string;
@@ -177,10 +178,14 @@ export interface VisibleFtsHit {
 }
 
 export interface VisibleFtsPort {
+  findArticle?(event: ChatEvent, now: number, maxAge: number):
+    { readonly candidate: TopicCandidate; readonly evidence: VisibleFtsHit } | undefined;
   lookup(params: {
     readonly guildId: string;
     readonly channelId: string;
     readonly query: string;
+    readonly platform?: string;
+    readonly version?: string;
     readonly maxAgeMs: number;
     readonly nowMs: number;
   }): Promise<readonly VisibleFtsHit[]>;
