@@ -157,6 +157,7 @@ export function createHandler(
         if (ch?.type !== ChannelType.GuildText || ch.guildId !== config.guildId) return null;
         return ch;
       } catch {
+        logger.warn('[Ops] チャンネルを照合できなかったため操作を取りやめました。');
         return null;
       }
     };
@@ -412,9 +413,13 @@ export function createHandler(
       logger.error(`[Ops] Interaction error: code=${errTag} guild=${config.guildId} channel=${channelId} user=${user}`);
       const fallback = '処理中に予期しないエラーが発生しました。再操作の前に最新の状態を確認してください。';
       if (input.deferred || input.replied) {
-        await input.editReply({ content: fallback, allowedMentions: quiet }).catch(() => undefined);
+        await input.editReply({ content: fallback, allowedMentions: quiet }).catch(() => {
+          logger.warn('[Ops] 非公開のエラー案内を送信できませんでした。');
+        });
       } else {
-        await input.reply({ content: fallback, flags: MessageFlags.Ephemeral, allowedMentions: quiet }).catch(() => undefined);
+        await input.reply({ content: fallback, flags: MessageFlags.Ephemeral, allowedMentions: quiet }).catch(() => {
+          logger.warn('[Ops] 非公開のエラー案内を送信できませんでした。');
+        });
       }
     } finally {
       review?.close();
