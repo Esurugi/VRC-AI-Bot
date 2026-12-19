@@ -157,7 +157,7 @@ export class ChatSearchEngine {
     const saved = mode === 'fact' && !context.candidates.some(c => c.sourceMessageId === trigger.id)
       ? this.ports.fts.findArticle?.(trigger, startedAt, this.settings.ftsMaxAgeMs)
       : undefined;
-    const newSubject = /^(?!(?:この|その|例の|さっき|それ|あれ|これ))[ぁ-ヿ一-龠]{3,64}の(?:条件|記事|参加方法|定員|上限)/u
+    const newSubject = /^(?!(?:この|その|例の|さっき|それ|あれ|これ))[ぁ-ヿ一-龠]{3,64}の(?:参加条件|条件|記事|資料|参加方法|定員|上限|何人|人数|参加費|料金|開催日|日時)/u
       .test(sanitizeForExternal(trigger.text)) && !context.candidates.some(c => c.sourceMessageId === trigger.id);
     const bound = saved || newSubject ? { ...context, candidates: saved ? [saved.candidate] : [], sources: [trigger],
       sanitizedExcerpt: sanitizeForExternal(trigger.text) } : context;
@@ -291,7 +291,8 @@ export class ChatSearchEngine {
         'clarify',
         'unknown_subject',
         'clarify:unknown_subject',
-        'どの話の続きか、ひとこと教えてくれる？',
+        newSubject ? 'その条件を確認できる資料が見つからなかったよ。どの記事を見ればいい？'
+          : 'どの話の続きか、ひとこと教えてくれる？',
       );
     }
 

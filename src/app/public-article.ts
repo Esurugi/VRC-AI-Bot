@@ -19,7 +19,7 @@ function subject(text: string) {
 }
 
 function supports(name: string, intent: string, text: string) {
-  const sentences = text.split(/[。！？\n]/u).map(s => s.trim()).filter(Boolean);
+  const sentences = text.split(/[。！\n]|(?<=[?？])/u).map(s => s.trim()).filter(Boolean);
   let previous = '';
   for (const line of sentences) {
     const direct = line.startsWith(name);
