@@ -182,7 +182,7 @@ function resolveRoute(seeking: number, publicFact: number, person: number, answe
 function hasPriorContext(request: DecisionRequest): boolean {
   const latest = request.latestText.trim();
   return request.sanitizedExcerpt.split('\n').some((line) => {
-    const text = line.replace(/^\[M\d+\]\s*/u, '').trim();
+    const text = line.replace(/^\[M\d+(?: (?:本人|参加者|ティラピコ))?\]\s*/u, '').trim();
     return text !== '' && text !== latest;
   });
 }

@@ -1,7 +1,7 @@
 // src/app/phase2-questions.ts
 // Phase 2 v2 Discord Event Adapter for unified non-mention / mention fast chat search
 
-import { eventFromMessage, recoverContext, threadMeta as getThreadMeta } from './conversation-context.js';
+import { asksParticipant, eventFromMessage, recoverContext, threadMeta as getThreadMeta } from './conversation-context.js';
 import { isShortBackchannel } from '../core/qa/context-binder.js';
 import { CONTEXT_AGE_MS } from '../core/qa/conversation.js';
 import type { PublicObservations } from '../ports/chat-history.js';
@@ -253,9 +253,15 @@ export function createChatSearchController(
     if (event.replyTo && !event.replyToBot && visibility === 'public' && typeof m.fetchReference === 'function') {
       const ref = await m.fetchReference().catch(() => null);
       if (!stillCurrent()) return;
-      if (ref?.author?.id === botId && ref.channelId === m.channelId && ref.guildId === guildId) {
-        event = { ...event, replyToBot: true };
+      if (ref && ref.channelId === m.channelId && ref.guildId === guildId && ref.id === event.replyTo) {
+        if (ref.author?.id === botId) event = { ...event, replyToBot: true };
+        else if (ref.author?.id !== event.authorId && asksParticipant(event.text)) {
+          event = { ...event, directedToOther: true };
+        }
+      } else if (asksParticipant(event.text)) {
+        event = { ...event, directedToOther: true };
       }
+      if (event.visibility === 'public' && event.text.trim()) pushHistory(event);
     }
     const directed = event.mentionsBot || event.replyToBot;
     const questionKey = key + ':' + event.authorId;

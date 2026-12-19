@@ -102,6 +102,9 @@ export function bindConversationCandidates(
       e.visibility === 'public' &&
       sameConversationContainer(e, trigger),
   );
+  const subjectKeys = (event: ChatEvent) => extractTopicsFromText(event.text, event.id)
+    .map(topic => topic.topicKey.replace(/:(pc|quest)$/u, ''));
+  const asksAbout = new Set(subjectKeys(trigger));
   const byId = new Map<string, ChatEvent>();
   for (const e of sameScope) byId.set(e.id, e);
 
@@ -126,6 +129,7 @@ export function bindConversationCandidates(
     for (const e of [...sameScope].sort((a, b) => b.at - a.at).slice(0, CONTEXT_LIMIT)) {
       if (isBoundary(e)) break;
       if (e.directedToOther) continue;
+      if (asksAbout.size && !subjectKeys(e).some(key => asksAbout.has(key))) continue;
       orderedSources.push(e);
     }
   }
@@ -167,7 +171,8 @@ export function bindConversationCandidates(
   }
 
   const sources = orderedSources.filter(e => e === trigger || e.authorId === trigger.authorId ||
-    e.self || drafts.some(d => d.sourceMessageId === e.id));
+    e.self || e.id === trigger.replyTo || drafts.some(d => d.sourceMessageId === e.id) ||
+    (asksAbout.size > 0 && subjectKeys(e).some(key => asksAbout.has(key))));
   const excerptEvents = sources.slice(0, 4).sort((a, b) => a.at - b.at);
   const sanitizedExcerpt = excerptEvents
     .map((e, i) => `[M${i + 1} ${e.self ? 'ティラピコ' : e.authorId === trigger.authorId ? '本人' : '参加者'}] ${sanitizeForExternal(e.text)}`)

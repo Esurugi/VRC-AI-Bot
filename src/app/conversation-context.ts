@@ -9,6 +9,12 @@ export function threadMeta(m: Message): { isThread: boolean; parentId?: string }
   return { isThread, ...(isThread && 'parentId' in ch && ch.parentId ? { parentId: ch.parentId } : {}) };
 }
 
+// Discord can suppress the reply ping. Distinguish a question about someone's
+// own experience from a public rule that happens to follow another person's post.
+export function asksParticipant(text: string): boolean {
+  return /(?:あなた|君の|そっちの|そちらの|そっちでは|自分の環境|お手元|使ってる|試した|行った|何本動いた|できた[?？]|だった[?？]|どうしてる|どうだった|見せて|持ってる|来られる)/u.test(text);
+}
+
 export function eventFromMessage(m: Message, botId: string, now: number, visibility: ChatVisibility): ChatEvent {
   const meta = threadMeta(m);
   const text = m.content ?? '';
@@ -27,7 +33,9 @@ export function eventFromMessage(m: Message, botId: string, now: number, visibil
     ...(replyTo ? { replyTo } : {}),
     mentionsBot: mentioned || threadAddress,
     replyToBot: Boolean(replyTo && m.mentions?.repliedUser?.id === botId),
-    directedToOther: targets.some(match => match[1] !== botId),
+    directedToOther: targets.some(match => match[1] !== botId) ||
+      Boolean(replyTo && m.mentions?.repliedUser && m.mentions.repliedUser.id !== botId &&
+        m.mentions.repliedUser.id !== m.author?.id && asksParticipant(text)),
   };
 }
 
