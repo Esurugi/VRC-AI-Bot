@@ -73,7 +73,7 @@ for(const count of [4, 53]){
 }
 
 // VRC.06.01-01 申請時の権限が失効したと観測してから、古い版に新しい承認を付けない。
-for (const stage of ['確認後','再起動','承認済み','確認応答中の確認者失効']) {
+for (const stage of ['確認後','再起動','承認済み','確認応答中の確認者失効','読取直後の確認者失効']) {
   test('観測された申請権限の失効 '+stage, async t=>{
     const client=new SqliteClient({path:':memory:'});
     t.after(()=>client.close());
@@ -102,10 +102,12 @@ for (const stage of ['確認後','再起動','承認済み','確認応答中の�
     };
     await action('owner',['staff'],'p2:gov:modal:draft');
     const review='p2:gov:review:private:1';
-    const approved=await action('reviewer',['staff'],review);
+    const opening=action('reviewer',['staff'],review);
+    if(stage==='読取直後の確認者失効') await action('reviewer',[],'p2:gov:drafts');
+    const approved=await opening;
     assert.ok(approved);
     if(stage==='承認済み') await action('reviewer',['staff'],approved);
-    if(stage!=='確認応答中の確認者失効') await action('owner',[],'p2:gov:drafts');
+    if(!stage.endsWith('確認者失効')) await action('owner',[],'p2:gov:drafts');
     if(stage==='再起動')ui=open();
     const later=stage==='再起動'?await action('reviewer',['staff'],review):approved;
     if(later)await action('reviewer',['staff'],later);
