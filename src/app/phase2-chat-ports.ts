@@ -27,6 +27,7 @@ import {
 } from '../platform/search/rustxng-search-provider.js';
 import type { DecisionPort, JevBudgetStore, SearchProvider, VisibleFtsPort } from '../ports/chat-search.js';
 import { Result, type Clock } from '../shared/types.js';
+import { matchPublicArticle } from './public-article.js';
 import type { KnowledgeService } from './phase2-knowledge.js';
 import type { EnabledPhase2Settings } from './phase2-settings.js';
 
@@ -196,6 +197,7 @@ export function buildAnswerLlmClient(
 
 export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort {
   return {
+    findArticle: (event, now, maxAge) => matchPublicArticle(knowledge, event, now, maxAge),
     lookup: async ({ guildId, channelId, query, platform, version, nowMs, maxAgeMs }) => {
       const recalled = await knowledge.recall({
         guildId,

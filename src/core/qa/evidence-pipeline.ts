@@ -10,6 +10,7 @@ import type {
   TopicCandidate,
   VerifiedEvidence,
   VisibleFtsPort,
+  VisibleFtsHit,
 } from '../../ports/chat-search.js';
 import { matchesHost } from '../../shared/url-validation.js';
 import { extractPublishedDate, isSafeHttpsUrl } from './chat-search-reservations.js';
@@ -40,6 +41,7 @@ export function selectPreferredSearchHit(
 
 export interface EvidenceLookupParams {
   readonly questionPlatform?: string;
+  readonly saved?: VisibleFtsHit;
   readonly guildId: string;
   readonly channelId: string;
   readonly candidate: TopicCandidate;
@@ -88,7 +90,7 @@ export async function acquireVerifiedEvidence(
   // 1) Same-guild public FTS lookup within freshness TTL & with footnotes
   const tFts = params.nowMs();
   params.recordFtsCall();
-  const ftsHits = await params.fts.lookup({
+  const ftsHits = params.saved ? [params.saved] : await params.fts.lookup({
     guildId: params.guildId,
     channelId: params.channelId,
     query: params.compiled.entity,
@@ -128,6 +130,9 @@ export async function acquireVerifiedEvidence(
       },
     };
   }
+
+  // A topic identified only by a saved article may never expand into a web query.
+  if (params.saved) return { ok: false, abortSilent: true, reason: 'saved_article_unavailable' };
 
   // 2) Live Search (max 1)
   const beforeSearchFresh = params.checkFreshness(params.candidate);

@@ -177,6 +177,8 @@ export interface VisibleFtsHit {
 }
 
 export interface VisibleFtsPort {
+  findArticle?(event: ChatEvent, now: number, maxAge: number):
+    { readonly candidate: TopicCandidate; readonly evidence: VisibleFtsHit } | undefined;
   lookup(params: {
     readonly guildId: string;
     readonly channelId: string;

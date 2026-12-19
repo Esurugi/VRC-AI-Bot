@@ -57,6 +57,7 @@ export interface KnowledgeRecallResult {
 }
 
 export interface KnowledgeService {
+  read(input: KnowledgeRecall): KnowledgeRecallResult;
   save(input: KnowledgeSave): Promise<{ status: 'saved' | 'not_saved' }>;
   recall(input: KnowledgeRecall): Promise<KnowledgeRecallResult>;
 }
@@ -169,7 +170,7 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     }
   }
 
-  async function recall(x: KnowledgeRecall): Promise<KnowledgeRecallResult> {
+  function read(x: KnowledgeRecall): KnowledgeRecallResult {
     const q = x.query.trim();
     if (
       !validContext(x) ||
@@ -220,5 +221,5 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     return result;
   }
 
-  return { save, recall };
+  return { save, read, recall: async x => read(x) };
 }

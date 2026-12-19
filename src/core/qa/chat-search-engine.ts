@@ -153,7 +153,12 @@ export class ChatSearchEngine {
 
     const mode = participate(trigger);
     if (mode === 'silent') return makeTrace('silent', 'local_filtered');
-    const bound = bindConversationCandidates(trigger, history);
+    const context = bindConversationCandidates(trigger, history);
+    const saved = mode === 'fact' && !context.candidates.some(c => c.sourceMessageId === trigger.id)
+      ? this.ports.fts.findArticle?.(trigger, startedAt, this.settings.ftsMaxAgeMs)
+      : undefined;
+    const bound = saved ? { ...context, candidates: [saved.candidate], sources: [trigger],
+      sanitizedExcerpt: sanitizeForExternal(trigger.text) } : context;
     const remainingMs = () => deadlineAt - this.ports.nowMs();
     const checkFreshness = (activeCandidate?: TopicCandidate): string | undefined => {
       if (this.ports.nowMs() >= deadlineAt) return 'deadline_exceeded';
@@ -390,6 +395,7 @@ export class ChatSearchEngine {
     const questionPlatform = /\bquest\s*(?:air\s*)?link\b/iu.test(trigger.text)
       ? 'PC' : bound.explicitPlatformOverride;
     const evOut = await acquireVerifiedEvidence({
+      ...(saved ? { saved: saved.evidence } : {}),
       ...(questionPlatform ? { questionPlatform } : {}),
       guildId: trigger.guildId,
       channelId: trigger.channelId,
