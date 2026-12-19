@@ -1,7 +1,7 @@
 // Trusted offline bridge. The Discord process never imports this entry point.
 // Only the bridge reads the source database. Give the maintainer only its private inbox.
-import { existsSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, lstatSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
 import { Result } from './shared/types.js';
@@ -44,6 +44,26 @@ function copyApproved(source: Database.Database, inbox: Database.Database, guild
   }).immediate();
 }
 
+// Compare names before creating a database. The journal may not yet exist,
+// and an existing file might have more than one name.
+function privatePathsOverlap(source: string, inbox: string): boolean {
+  const paths = (name: string) => {
+    const absolute = resolve(name);
+    const primary = join(realpathSync(dirname(absolute)), basename(absolute));
+    return [primary, primary + '.revocations.sqlite'].flatMap(file =>
+      [file, file + '-journal', file + '-wal', file + '-shm']);
+  };
+  const normalize = (name: string) => process.platform === 'win32' ? name.toLowerCase() : name;
+  const originals = new Set(paths(source).map(normalize));
+  const targets = paths(inbox);
+  if (targets.some(path => originals.has(normalize(path)))) return true;
+  for (const path of [source, ...targets]) {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)) return true;
+  }
+  return false;
+}
+
 export function receiveApproved(sourcePath: string, inboxPath: string, guildId: string) {
   // The SQLite adapter trims file names. Reject aliases before either database is opened.
   const unsafe = (name: string) => !name || name !== name.trim() || name.includes('\0') ||
@@ -52,6 +72,7 @@ export function receiveApproved(sourcePath: string, inboxPath: string, guildId: 
     return Result.err('送信元・別の受取先・サーバーを指定してください。');
   }
   try {
+    if (privatePathsOverlap(sourcePath, inboxPath)) return Result.err('送信元と受取先を分離してください。');
     const from = statSync(sourcePath, { bigint: true });
     if (existsSync(inboxPath)) {
       const to = statSync(inboxPath, { bigint: true });
