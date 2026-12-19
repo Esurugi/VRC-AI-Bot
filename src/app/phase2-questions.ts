@@ -381,7 +381,9 @@ export function createChatSearchController(
   function guildRolesChanged(targetGuildId: string): void {
     if (targetGuildId !== guildId) return;
     // Before the first new message only the durable observations know which rooms to recheck.
-    const recent = config.observations?.recentChannels(guildId, config.now() - CONTEXT_AGE_MS) ?? [];
+    // Arrival can lag behind publication. Revoke every retained place, including those
+    // that appear expired now but were fresh when an in-flight question was posted.
+    const recent = config.observations?.recentChannels(guildId) ?? [];
     const trackedIds = new Set([...forcedNonPublicChannels.keys(), ...recent]);
     for (const list of historyByContainer.values()) {
       const sample = list[0];
