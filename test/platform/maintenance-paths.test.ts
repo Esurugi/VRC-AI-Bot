@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
@@ -68,4 +68,34 @@ ALTER TABLE governance_approvals ADD COLUMN body TEXT CHECK(body IS NULL OR leng
     finally { check.close(); }
     assert.equal(receiveApproved(path, join(dir, 'isolated.db'), guild).ok, true);
   } finally { rmSync(dir, { recursive: true, maxRetries: 4, retryDelay: 100 }); }
+});
+
+// VRC.06.01-03 An empty target path may still be reserved for the journal
+// or one of SQLite's own files. Refuse it before creating or opening anything.
+test('本体・保留記録・両方のSQLite付随ファイルは受取先にしない',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'reserved-db-'));
+  const source=join(dir,'ops.sqlite');
+  const guild='100000000000000001';
+  try {
+    const db=new Database(source);
+    try {
+      db.exec('CREATE TABLE governance_approvals(guild_id TEXT, draft_id TEXT, version INTEGER, body TEXT, approved_at_ms INTEGER)');
+      db.prepare('INSERT INTO governance_approvals VALUES (?,?,?,?,?)').run(guild,'sample',1,'010',1);
+    } finally { db.close(); }
+    const before=readFileSync(source);
+    for (const base of [source,source+'.revocations.sqlite']) {
+      for(const suffix of ['', '-journal', '-wal', '-shm']) {
+        const destination=base+suffix;
+        const result=receiveApproved(source,destination,guild);
+        assert.equal(result.ok,false,destination);
+        assert.deepEqual(readFileSync(source),before);
+        assert.deepEqual(readdirSync(dir),['ops.sqlite']);
+      }
+    }
+    const reserved=source+'.revocations.sqlite';
+    writeFileSync(reserved,'');
+    assert.equal(receiveApproved(source,reserved,guild).ok,false);
+    assert.equal(readFileSync(reserved).length,0);
+    assert.ok(receiveApproved(source,join(dir,'inbox.sqlite'),guild).ok);
+  }finally{rmSync(dir,{recursive:true,maxRetries:4,retryDelay:130})}
 });
