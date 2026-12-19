@@ -196,7 +196,7 @@ export function buildAnswerLlmClient(
 
 export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort {
   return {
-    lookup: async ({ guildId, channelId, query }) => {
+    lookup: async ({ guildId, channelId, query, platform, version }) => {
       const recalled = await knowledge.recall({
         guildId,
         channelId,
@@ -205,9 +205,18 @@ export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort
         mode: 'research',
         destination: 'public',
         allowedChannels: [],
-        limit: 3,
+        limit: 20,
       });
-      return recalled.externalEvidence.map((ev) => ({
+      return recalled.externalEvidence.filter(ev => {
+        // A saved excerpt for the other platform must not override a correction.
+        const text = [ev.title, ev.text].join(' ');
+        if (version && !text.toLowerCase().includes(version.toLowerCase())) return false;
+        const pc = /\bpc(?:vr)?\b|デスクトップ|quest\s*link/iu.test(text);
+        const mobile = /quest(?!\s*link)|android|mobile|モバイル/iu.test(text);
+        if (platform === 'PC') return pc && !mobile;
+        if (platform === 'Quest') return mobile && !pc;
+        return true;
+      }).map((ev) => ({
         url: ev.sourceUrl,
         title: ev.title ?? '保存済み公開知見',
         body: ev.text,

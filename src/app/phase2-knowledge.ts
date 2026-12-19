@@ -117,6 +117,46 @@ async function retrieve(input: string, adapter: KnowledgeTransport) {
   return;
 }
 
+// FTS matches each term literally. Operators and quotes supplied by a caller are never syntax.
+function matchingWords(q: string) {
+  const words = [...new Set(q.split(/\s+/u))];
+  const indexed = words.filter(word => Array.from(word).length >= 3);
+  const short = words.filter(word => Array.from(word).length < 3);
+  const clauses: string[] = [];
+  const params: string[] = [];
+  if (indexed.length) {
+    clauses.push('knowledge_fts MATCH ?');
+    params.push(indexed.map(term => '"' + term.replaceAll('"', '""') + '"').join(' AND '));
+  }
+  for (const word of short) {
+    clauses.push('(instr(lower(d.title),lower(?)) > 0 OR instr(lower(d.body),lower(?)) > 0)');
+    params.push(word, word);
+  }
+  const join = indexed.length ? ' JOIN knowledge_fts ON knowledge_fts.rowid=d.id ' : ' ';
+  return { join, match: clauses.join(' AND '), params, words };
+}
+
+// Prefer a contiguous quotation that contains as many of the search terms as possible.
+function excerpt(body: string, words: readonly string[]) {
+  const width = 480;
+  if (body.length <= width) return body;
+  const text = body.toLowerCase();
+  const terms = words.map(w => w.toLowerCase());
+  let best = 0, score = 0;
+  for (const term of terms) {
+    let offset = text.indexOf(term);
+    while (offset !== -1) {
+      const start = Math.max(0, offset - 80);
+      const window = text.slice(start, start + width);
+      const hits = terms.filter(key => window.includes(key)).length;
+      if (hits > score) { best = start; score = hits; }
+      if (score === terms.length) return body.slice(best, best + width);
+      offset = text.indexOf(term, offset + 240);
+    }
+  }
+  return body.slice(best, best + width);
+}
+
 // The caller supplies trusted, freshly resolved guild, visibility and permission context,
 // never fields copied from a user's message. 'limited' represents one channel only.
 // An unknown document may be retained but never retrieved. No LT table joins.
@@ -168,10 +208,7 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
       Array.isArray(x.allowedChannels) &&
       x.allowedChannels.includes(x.channelId);
     // Do not use global rank/statistics across guilds. The window count is over visible matches.
-    const long = Array.from(q).length >= 3;
-    const join = long ? ' JOIN knowledge_fts ON knowledge_fts.rowid=d.id ' : ' ';
-    const match = long ? 'knowledge_fts MATCH ?' : '(instr(d.title,?)>0 OR instr(d.body,?)>0)';
-    const params = long ? ['"' + q.replaceAll('"', '""') + '"'] : [q, q];
+    const { join, match, params, words } = matchingWords(q);
     const rows = db
       .prepare(
         'SELECT d.source_url,d.title,d.body,d.scope,d.fetched_at,count(*) OVER () AS total FROM knowledge_documents d' +
@@ -186,11 +223,8 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     const result = empty();
     result.total = rows[0]?.total ?? 0;
     const lines: string[] = [];
-    const lowerQ = q.toLowerCase();
     for (const row of rows) {
-      const idx = row.body.toLowerCase().indexOf(lowerQ);
-      const offset = Math.max(0, (idx >= 0 ? idx : 0) - 80);
-      const text = row.body.slice(offset, offset + 480);
+      const text = excerpt(row.body, words);
       result.sources.push(row.source_url);
       lines.push(row.title + '：' + text + '\n' + row.source_url);
       if (row.scope === 'public' && x.mode === 'research') {

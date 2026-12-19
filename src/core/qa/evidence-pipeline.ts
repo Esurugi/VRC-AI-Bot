@@ -19,13 +19,10 @@ const ORIGINAL_DOMAINS = ['arxiv.org', 'github.com', 'raw.githubusercontent.com'
 
 function matchesExpectedSourceKind(url: string, expectedKind: 'official' | 'original' | 'practice'): boolean {
   if (expectedKind === 'practice') return true;
-  try {
-    const host = new URL(url).hostname;
-    const allowlist = expectedKind === 'official' ? OFFICIAL_DOMAINS : ORIGINAL_DOMAINS;
-    return allowlist.some((d) => matchesHost(host, d));
-  } catch {
-    return false;
-  }
+  if (!isSafeHttpsUrl(url)) return false;
+  const host = new URL(url).hostname;
+  const allowlist = expectedKind === 'official' ? OFFICIAL_DOMAINS : ORIGINAL_DOMAINS;
+  return allowlist.some((d) => matchesHost(host, d));
 }
 
 export function selectPreferredSearchHit(
@@ -94,6 +91,8 @@ export async function acquireVerifiedEvidence(
     guildId: params.guildId,
     channelId: params.channelId,
     query: params.compiled.entity,
+    ...(params.candidate.platform ? { platform: params.candidate.platform } : {}),
+    ...(params.candidate.version ? { version: params.candidate.version } : {}),
     maxAgeMs: params.ftsMaxAgeMs,
     nowMs: params.nowMs(),
   });

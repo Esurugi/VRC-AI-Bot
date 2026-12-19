@@ -181,6 +181,8 @@ export interface VisibleFtsPort {
     readonly guildId: string;
     readonly channelId: string;
     readonly query: string;
+    readonly platform?: string;
+    readonly version?: string;
     readonly maxAgeMs: number;
     readonly nowMs: number;
   }): Promise<readonly VisibleFtsHit[]>;
