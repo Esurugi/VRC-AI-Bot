@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import {
   ActionRowBuilder,
   ButtonBuilder,
@@ -63,6 +64,10 @@ function buildNewDraftModal(): ModalBuilder {
           .setRequired(true)
           .setValue('1'),
       ),
+      new ActionRowBuilder<TextInputBuilder>().addComponents(
+        new TextInputBuilder().setCustomId('body').setLabel('改善してほしいこと（秘密情報は入力しない）')
+          .setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1200),
+      ),
     );
 }
 
@@ -101,6 +106,8 @@ function clampLabel(text: string): string {
 }
 
 export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig): Phase2GovernanceUiHandler {
+  // Review buttons expire on restart. A reviewer can open a new one from the private list.
+  const confirmations = new Map<string, { actor: string; id: string; version: number; body: string; expiresAt: number }>();
   return {
     canHandle(customId: string): boolean {
       return customId.startsWith('p2:gov:');
@@ -128,6 +135,12 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         return;
       }
       const draftId = input.fields.getTextInputValue('draft_id').trim();
+      const rawBody = input.fields.getTextInputValue('body');
+      const body = rawBody.trim();
+      if (rawBody && !body) {
+        await input.editReply({ content: '改善してほしい内容を入力してください。', allowedMentions: QUIET });
+        return;
+      }
       const version = Number(input.fields.getTextInputValue('version').trim());
       if (!Number.isSafeInteger(version) || version < 1) {
         await input.editReply({ content: '版番号は 1 以上の整数で入力してください。', allowedMentions: QUIET });
@@ -136,6 +149,7 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
       try {
         await config.governance.registerDraft({
           id: draftId,
+          ...(body ? { body } : {}),
           guildId: config.guildId,
           authorId: actor.userId,
           version,
@@ -184,7 +198,7 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         }
         const lines = [
           '**保守下書き一覧**（非公開・自分にのみ表示）',
-          '※承認すると非公開の承認記録だけを DB に保存します（自動コード実行・外部送信なし）。',
+          '本文を確認してから承認してください。受領の確認は保守先で行います。自動実行はありません。',
         ];
         const rows: ActionRowBuilder<ButtonBuilder>[] = [createRow];
         for (const draft of drafts.slice(0, 4)) {
@@ -194,8 +208,8 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
             rows.push(
               new ActionRowBuilder<ButtonBuilder>().addComponents(
                 new ButtonBuilder()
-                  .setCustomId(`p2:gov:approve:${draft.id}:${draft.version}`)
-                  .setLabel(clampLabel(`下書き ${draft.id} v${draft.version} を非公開承認`))
+                  .setCustomId(`p2:gov:${draft.body ? 'review' : 'approve'}:${draft.id}:${draft.version}`)
+                  .setLabel(clampLabel(`下書き ${draft.id} v${draft.version} ${draft.body ? 'の本文を確認' : 'の承認を記録'}`))
                   .setStyle(ButtonStyle.Success)
                   .setDisabled(draft.authorId === actor.userId),
               ),
@@ -206,20 +220,57 @@ export function createPhase2GovernanceUiHandler(config: Phase2GovernanceUiConfig
         return;
       }
 
+      if (input.customId.startsWith('p2:gov:review:')) {
+        const [, , , id, version] = input.customId.split(':');
+        const drafts = await config.governance.listDrafts(actor);
+        const draft = drafts.find(d => d.id === id && d.version === Number(version));
+        const now = config.clock.now().getTime();
+        if (!draft?.body || draft.approved || draft.authorId === actor.userId || draft.expiresAt <= now) {
+          await input.editReply({ content: 'この版は承認できません。一覧を開き直してください。', allowedMentions: QUIET });
+          return;
+        }
+        for (const [key, entry] of confirmations) if (entry.expiresAt <= now) confirmations.delete(key);
+        if (confirmations.size >= 256) {
+          const oldest = confirmations.keys().next().value;
+          if (oldest) confirmations.delete(oldest);
+        }
+        const nonce = randomBytes(12).toString('hex');
+        const button = new ButtonBuilder()
+          .setCustomId(`p2:gov:approve:${draft.id}:${draft.version}:${nonce}`)
+          .setLabel('この本文と版を承認する').setStyle(ButtonStyle.Success);
+        await input.editReply({
+          content: [`保守依頼 ${draft.id} v${draft.version}（非公開）`, '```', draft.body, '```',
+            '承認した本文だけが保守先の受領対象になります。実行やマージは許可されません。'].join('\n'),
+          components: [new ActionRowBuilder<ButtonBuilder>().addComponents(button)], allowedMentions: QUIET,
+        });
+        confirmations.set(nonce, { actor: actor.userId, id: draft.id, version: draft.version,
+          body: draft.body, expiresAt: draft.expiresAt });
+        return;
+      }
+
       if (input.customId.startsWith('p2:gov:approve:')) {
         const parts = input.customId.split(':');
         const draftId = parts[3] ?? '';
         const version = Number(parts[4] ?? '');
-        if (!draftId || !Number.isSafeInteger(version) || version < 1 || parts.length !== 5) {
+        const key = parts[5];
+        const review = key ? confirmations.get(key) : undefined;
+        if (parts.length === 6 && (!review || review.actor !== actor.userId || review.id !== draftId ||
+            review.version !== version || review.expiresAt <= config.clock.now().getTime())) {
+          await input.editReply({ content: '確認が失効しました。本文を確認し直してください。', allowedMentions: QUIET });
+          return;
+        }
+        if (!draftId || !Number.isSafeInteger(version) || version < 1 || ![5, 6].includes(parts.length)) {
           await input.editReply({ content: '下書き承認ボタンの情報が不正です。', allowedMentions: QUIET });
           return;
         }
         const decision = await config.governance.approve(actor, {
           eventId: input.id,
+          ...(review ? { reviewedBody: review.body } : {}),
           draftId,
           version,
           scope: 'private-draft',
         });
+        if (key) confirmations.delete(key);
         await input.editReply({
           content: `**保守下書き承認結果**（非公開）\n・結果：${decision.message}`,
           allowedMentions: QUIET,

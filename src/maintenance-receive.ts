@@ -1,0 +1,66 @@
+// Trusted offline bridge. The Discord process never imports this entry point.
+// Only the bridge reads the source database. Give the maintainer only its private inbox.
+import { existsSync, statSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import Database from 'better-sqlite3';
+import { Result } from './shared/types.js';
+
+interface Approved { draft_id: string; version: number; body: string; approved_at_ms: number }
+
+function copyApproved(source: Database.Database, inbox: Database.Database, guildId: string) {
+  const rows = source.prepare(`SELECT draft_id, version, body, approved_at_ms FROM governance_approvals
+    WHERE guild_id = ? AND body IS NOT NULL ORDER BY approved_at_ms, draft_id, version`).all(guildId) as Approved[];
+  return inbox.transaction(() => {
+    inbox.exec(`CREATE TABLE IF NOT EXISTS received_requests (
+      guild_id TEXT NOT NULL, draft_id TEXT NOT NULL, version INTEGER NOT NULL,
+      body TEXT NOT NULL, approved_at_ms INTEGER NOT NULL, received_at_ms INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, draft_id, version)
+    ) STRICT`);
+    const check = inbox.prepare('SELECT body FROM received_requests WHERE guild_id=? AND draft_id=? AND version=?');
+    const insert = inbox.prepare(`INSERT INTO received_requests
+      (guild_id,draft_id,version,body,approved_at_ms,received_at_ms) VALUES (?,?,?,?,?,?)`);
+    let received = 0;
+    for (const row of rows) {
+      const prior = check.get(guildId, row.draft_id, row.version) as {body: string} | undefined;
+      if (prior) {
+        if (prior.body !== row.body) throw new Error('version mismatch');
+        continue;
+      }
+      if (!row.body.trim() || row.body.length > 1200) throw new Error('invalid approval');
+      insert.run(guildId, row.draft_id, row.version, row.body, row.approved_at_ms, Date.now());
+      received++;
+    }
+    return { received, alreadyReceived: rows.length - received };
+  }).immediate();
+}
+
+export function receiveApproved(sourcePath: string, inboxPath: string, guildId: string) {
+  if (!sourcePath || !inboxPath || !/^[1-9]\d{16,19}$/u.test(guildId) || resolve(sourcePath) === resolve(inboxPath)) {
+    return Result.err('送信元・別の受取先・サーバーを指定してください。');
+  }
+  try {
+    const from = statSync(sourcePath, { bigint: true });
+    if (existsSync(inboxPath)) {
+      const to = statSync(inboxPath, { bigint: true });
+      if (from.dev === to.dev && from.ino === to.ino) return Result.err('送信元と受取先を分離してください。');
+    }
+    const source = new Database(sourcePath, { readonly: true, fileMustExist: true });
+    try {
+      const inbox = new Database(inboxPath);
+      try {
+        return Result.ok(copyApproved(source, inbox, guildId));
+      } finally { inbox.close(); }
+    } finally { source.close(); }
+  } catch {
+    return Result.err('受領できませんでした。保存先の状態と版を確認し、再度実行してください。');
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const args = process.argv.slice(2);
+  const option = (key: string) => args.includes(key) ? args[args.indexOf(key) + 1] ?? '' : '';
+  const result = receiveApproved(option('--source'), option('--inbox'), option('--guild'));
+  if (result.ok) console.log(JSON.stringify(result.value));
+  else { console.error(result.error); process.exitCode = 1; }
+}

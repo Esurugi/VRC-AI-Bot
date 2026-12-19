@@ -11,6 +11,7 @@ export interface GovernanceActor {
 }
 
 export interface GovernanceDraft {
+  readonly body?: string;
   readonly id: string;
   readonly guildId: string;
   readonly authorId: string;
@@ -38,6 +39,7 @@ export interface GovernancePostInput {
 }
 
 export interface GovernanceApproveInput {
+  readonly reviewedBody?: string;
   readonly eventId: string;
   readonly draftId: string;
   readonly version: number;
@@ -80,6 +82,7 @@ export type GovernanceCaseResult = GovernanceReply;
 export interface GovernanceStore {
   registerDraft(draft: GovernanceDraft, nowMs: number): void;
   recordApproval(params: {
+    reviewedBody?: string;
     guildId: string;
     draftId: string;
     version: number;
@@ -173,10 +176,11 @@ export function createInMemoryGovernanceStore(): GovernanceStore {
       drafts.set(id, { ...draft });
     },
 
-    recordApproval({ guildId, draftId, version, scope, eventId, actorId, nowMs }) {
+    recordApproval({ guildId, draftId, version, scope, eventId, actorId, nowMs, reviewedBody }) {
       const draft = drafts.get(key(guildId, draftId));
       if (
         !draft ||
+        draft.body !== reviewedBody ||
         actorId === draft.authorId ||
         scope !== draft.scope ||
         version !== draft.version ||
@@ -337,6 +341,8 @@ export function createGovernance(options: GovernanceOptions): GovernanceService 
     async registerDraft(draft: GovernanceDraft): Promise<void> {
       if (
         !validDraftId(draft.id) ||
+        (draft.body !== undefined && (typeof draft.body !== 'string' || !draft.body.trim() ||
+          draft.body.length > 1200 || /\u0000|\x60{3}/u.test(draft.body))) ||
         !validId(draft.guildId) ||
         !validId(draft.authorId) ||
         draft.scope !== 'private-draft' ||
@@ -352,6 +358,7 @@ export function createGovernance(options: GovernanceOptions): GovernanceService 
     async approve(actor: GovernanceActor, request: GovernanceApproveInput): Promise<GovernanceReply> {
       if (!operator(actor) || !validId(request.eventId) || !validId(request.draftId)) return denied();
       const result = store.recordApproval({
+        ...(request.reviewedBody !== undefined ? { reviewedBody: request.reviewedBody } : {}),
         guildId: actor.guildId,
         draftId: request.draftId,
         version: request.version,

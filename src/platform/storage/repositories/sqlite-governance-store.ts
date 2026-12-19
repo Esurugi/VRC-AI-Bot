@@ -9,6 +9,7 @@ import type {
 import type { SqliteClient } from '../sqlite-client.js';
 
 interface DraftRow {
+  body: string | null;
   guild_id: string;
   draft_id: string;
   author_id: string;
@@ -55,14 +56,14 @@ export class SqliteGovernanceStore implements GovernanceStore {
           throw new Error('作成者の変更または版の上書きはできません。');
         }
         db.prepare(
-          'UPDATE governance_drafts SET version = ?, scope = ?, expires_at_ms = ?, created_at_ms = ? ' +
+          'UPDATE governance_drafts SET version = ?, scope = ?, expires_at_ms = ?, created_at_ms = ?, body = ? ' +
             'WHERE guild_id = ? AND draft_id = ?',
-        ).run(draft.version, draft.scope, Math.trunc(draft.expiresAt), Math.trunc(nowMs), draft.guildId, draft.id);
+        ).run(draft.version, draft.scope, Math.trunc(draft.expiresAt), Math.trunc(nowMs), draft.body ?? null, draft.guildId, draft.id);
         return;
       }
       db.prepare(
-        'INSERT INTO governance_drafts (guild_id, draft_id, author_id, version, scope, expires_at_ms, created_at_ms) ' +
-          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+        'INSERT INTO governance_drafts (guild_id, draft_id, author_id, version, scope, expires_at_ms, created_at_ms, body) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       ).run(
         draft.guildId,
         draft.id,
@@ -71,11 +72,13 @@ export class SqliteGovernanceStore implements GovernanceStore {
         draft.scope,
         Math.trunc(draft.expiresAt),
         Math.trunc(nowMs),
+        draft.body ?? null,
       );
     });
   }
 
   recordApproval(params: {
+    reviewedBody?: string;
     guildId: string;
     draftId: string;
     version: number;
@@ -87,12 +90,13 @@ export class SqliteGovernanceStore implements GovernanceStore {
     return unwrapTx(this.client, (db) => {
       const draft = db
         .prepare(
-          'SELECT guild_id, draft_id, author_id, version, scope, expires_at_ms ' +
+          'SELECT guild_id, draft_id, author_id, version, scope, expires_at_ms, body ' +
             'FROM governance_drafts WHERE guild_id = ? AND draft_id = ?',
         )
         .get(params.guildId, params.draftId) as DraftRow | undefined;
       if (
         !draft ||
+        (draft.body ?? undefined) !== params.reviewedBody ||
         params.actorId === draft.author_id ||
         params.scope !== draft.scope ||
         params.version !== draft.version ||
@@ -111,9 +115,9 @@ export class SqliteGovernanceStore implements GovernanceStore {
       if (duplicate) return { status: 'duplicate' };
 
       db.prepare(
-        'INSERT INTO governance_approvals (guild_id, draft_id, version, event_id, actor_id, approved_at_ms) ' +
-          'VALUES (?, ?, ?, ?, ?, ?)',
-      ).run(params.guildId, draft.draft_id, draft.version, params.eventId, params.actorId, Math.trunc(params.nowMs));
+        'INSERT INTO governance_approvals (guild_id, draft_id, version, event_id, actor_id, approved_at_ms, body) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ).run(params.guildId, draft.draft_id, draft.version, params.eventId, params.actorId, Math.trunc(params.nowMs), draft.body);
 
       return {
         status: 'approved',
@@ -216,7 +220,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
     return this.client.read((db) => {
       const drafts = db
         .prepare(
-          'SELECT d.guild_id, d.draft_id, d.author_id, d.version, d.scope, d.expires_at_ms, a.actor_id AS approved_by ' +
+          'SELECT d.guild_id, d.draft_id, d.author_id, d.version, d.scope, d.expires_at_ms, d.body, a.actor_id AS approved_by ' +
             'FROM governance_drafts d ' +
             'LEFT JOIN governance_approvals a ON a.guild_id = d.guild_id AND a.draft_id = d.draft_id AND a.version = d.version ' +
             'WHERE d.guild_id = ? ' +
@@ -230,6 +234,7 @@ export class SqliteGovernanceStore implements GovernanceStore {
         version: row.version,
         scope: row.scope,
         expiresAt: row.expires_at_ms,
+        ...(row.body !== null ? { body: row.body } : {}),
         approved: row.approved_by !== null,
         ...(row.approved_by !== null ? { approvedBy: row.approved_by } : {}),
       }));
