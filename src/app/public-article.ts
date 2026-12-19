@@ -17,6 +17,12 @@ function supports(name: string, intent: string, text: string) {
   let ambiguous = false;
   let correcting = false;
   for (const sentence of sentences) {
+    const heading = /^(?:#+\s*|【)(.+?)(?:】)?$/u.exec(sentence);
+    if (heading) {
+      subject = heading[1] === name || heading[1] === name + 'の案内' ? 'named' : 'other';
+      previous = '';
+      continue;
+    }
     const direct = sentence.startsWith(name) && /^(?:の|は|で|について|[：:])/u.test(sentence.slice(name.length));
     const topic = (direct ? sentence.slice(name.length) : sentence).trim();
     if (direct) subject = 'named';
@@ -29,7 +35,9 @@ function supports(name: string, intent: string, text: string) {
       continue;
     }
     if (subject === 'other') continue;
-    const revision = /(?:訂正|修正|変更|更新|撤回|取消|取り消|現在は|正しくは|改定)/u.test(topic);
+    const quantified = /(?:上限|定員|人数|[0-9０-９]\s*[人名])/u.test(topic);
+    if (capacityQuestion && !quantified && /(?:料金|参加費|費用|申込|締切|日時|開催日)/u.test(topic)) continue;
+    const revision = /(?:訂正|修正|変更|更新|撤回|取消|取り消|現在は|正しくは|正しい|改定)/u.test(topic);
     if (revision) {
       correcting = Boolean(selected) || direct || correcting;
       selected = undefined;
@@ -44,15 +52,16 @@ function supports(name: string, intent: string, text: string) {
     }
     // The original sentence is the evidence. Never promote an old value by
     // cutting off a later correction or the negative end of a sentence.
-    const field = topic.replace(/^(?:訂正|修正|変更後|更新後|改定後|現在)(?:の|は|[：:、]\s*)?/u, '').replace(/^(?:の|は|では|について、|[：:])\s*/u, '');
+    const field = topic.replace(/^[※・*\s]+/u, '').replace(/^(?:訂正|修正|変更後|更新後|改定後|現在|正しい)(?:の|は|[：:、]\s*)?/u, '').replace(/^(?:の|は|では|について、|[：:])\s*/u, '');
     const count = /^(?:参加者の?|参加人数の?|参加|参加枠の?|募集の?|受付の?)?(?:定員の?上限|定員|上限|募集人数|人数制限|の上限)(?:は|が|を|：|:|に)?\s*[0-9０-９]+\s*(?:名|人)/u.test(field);
     const amendedCount = correcting && /^(?:(?:訂正|修正)[：:、\s]*)?(?:現在は|正しくは|変更後は)?\s*[0-9０-９]+\s*(?:名|人)(?:です|に変更|に修正|に更新|になりました)?$/u.test(field);
     const supported = capacityQuestion ? count || amendedCount
       : /(?:参加費|料金|費用)/u.test(intent) ? /^(?:料金|参加費|費用)(?:は|が|：|:)?\s*(?:無料|[0-9０-９,]+円)/u.test(field)
       : /(?:開催日|日時)/u.test(intent) ? /^(?:開催|日時).{0,16}\d+(?:月|日|時)/u.test(field)
       : intent === '締切' ? /^締切.{0,10}\d+(?:月|日|時)/u.test(field)
-      : intent === '参加方法' ? /^(?:参加方法|参加するには|申込|申し込)/u.test(field)
+      : intent === '参加方法' ? /^(?:参加方法|参加するには|申込|申し込).*[^\s:：]$/u.test(field)
       : count || amendedCount || /^(?:参加条件|必要|対象者)/u.test(field);
+    if (selected && capacityQuestion && quantified && !supported) ambiguous = true;
     const labeled = /^(?:参加(?:定員|人数|条件|費|方法)|開催日)/u.test(field);
     if (supported && (direct || selected || !previous || labeled || previous.startsWith(name) || correcting)) {
       const quote = direct || !previous || !previous.startsWith(name) ? sentence : previous + '。' + sentence;
