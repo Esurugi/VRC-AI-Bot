@@ -141,7 +141,9 @@ export class OpenRouterClient implements LlmClient {
       const redact = (s: string) => (this.config.apiKey ? s.split(this.config.apiKey).join('[REDACTED]') : s);
 
       if (response.status === 429) {
-        await response.body?.cancel().catch(() => undefined);
+        await response.body?.cancel().catch(() => {
+          console.warn('[OpenRouter] 応答の読み取りを中止できませんでした。');
+        });
         this.lastError = 'rate_limited';
         return Result.err('rate_limited');
       }
