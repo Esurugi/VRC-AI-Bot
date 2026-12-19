@@ -43,6 +43,7 @@ export interface LlmResponse {
 }
 
 export interface LlmClient {
+  readonly canSkipChatReasoning?: boolean;
   complete(request: LlmRequest): Promise<Result<LlmResponse, string>>;
   getModel(): string;
   healthCheck(): Promise<{ available: boolean; model: string; degraded: boolean; reason?: string }>;

@@ -128,7 +128,11 @@ export class ChatSearchAnswerAdapter implements AnswerPort, ChatPersonaPort {
     }
     messages.push({ role: 'user', content: request.message });
 
-    const res = await this.llm.complete({ messages, temperature: 0.5 });
+    const shortChat = this.llm.canSkipChatReasoning && Array.from(request.message).length <= 256;
+    const res = await this.llm.complete({
+      messages, temperature: 0.5,
+      ...(shortChat ? { reasoning: { enabled: false } } : {}),
+    });
     if (!res.ok) return Result.err(res.error);
 
     return Result.ok({

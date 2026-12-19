@@ -59,6 +59,13 @@ export class OpenRouterClient implements LlmClient {
     this.budget = budget ?? createLocalRequestBudget(config);
   }
 
+  // The default free endpoint accepted this option in paired, short chat trials.
+  // Unknown routes and models (including those requiring reasoning) retain their defaults.
+  get canSkipChatReasoning(): boolean {
+    return this.config.model === 'nvidia/nemotron-3.5-lightning:free'
+      && this.config.baseUrl === undefined && !this.config.provider && !this.config.reasoning;
+  }
+
   getEstimatedSpentUsd(): number {
     return this.spentCostUsd;
   }
