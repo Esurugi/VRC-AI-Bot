@@ -41,6 +41,14 @@ for (const mode of ['approve','register','cleanup']) {
         return;
       }
       store.revokePending('alpha','first');
+      // A validated pending denial covers one immutable version. The other
+      // draft stays readable even while the same writer retains its lock.
+      const blocked = store.listDrafts('alpha',{kind:'review',id:'one',version:1});
+      const readable = store.listDrafts('alpha',{kind:'review',id:'two',version:1});
+      assert.equal(blocked[0]?.revoked,true);
+      assert.equal(blocked[0]?.body,undefined);
+      assert.equal(readable[0]?.body,draft.body);
+      assert.equal(db.pragma('busy_timeout',{simple:true}),120);
       peer.exec('ROLLBACK');
       reader = new Database(path+'.revocations.sqlite',{readonly:true,fileMustExist:true});
       reader.exec('BEGIN');
