@@ -97,10 +97,21 @@ test('M3 停止をまたいで承認した本文と版だけが独立した受�
   const review=await x.review();
   const button=review.buttons.find(b=>b.startsWith('p2:gov:approve:'));
   assert.ok(button);
+  const sameVersion=await x.send('author','p2:gov:modal:draft',fields(1,unapproved));
+  assert.doesNotMatch(sameVersion.message,/登録しました/);
   await x.send('reviewer',button);
   await x.send('reviewer',button);
   assert.equal(x.records().length,1);
   assert.equal(x.records()[0]?.body,approved);
+  // A denied revision shares the same sender DB as a valid approval.
+  await x.send('author','p2:gov:modal:draft',{...fields(1,'未承認の別件'),draft_id:'rejected'});
+  const listed=await x.send('reviewer','p2:gov:drafts');
+  const reference=listed.buttons.find(b=>b.startsWith('p2:gov:review:rejected:'));
+  const rejected=reference ? await x.send('reviewer',reference) : listed;
+  const rejectButton=rejected.buttons.find(b=>b.startsWith('p2:gov:approve:rejected:'));
+  assert.ok(rejectButton);
+  await x.send('author',rejectButton);
+  assert.equal(x.records().length,1);
   await x.register(2,unapproved);
   x.expire();
   assert.equal(existsSync(x.inbox),false);
@@ -111,6 +122,7 @@ test('M3 停止をまたいで承認した本文と版だけが独立した受�
   try {
     assert.deepEqual(db.prepare('SELECT draft_id,version,body FROM received_requests').all(),[{draft_id:id,version:1,body:approved}]);
     assert.equal(db.serialize().includes(Buffer.from(unapproved)),false);
+    assert.equal(db.serialize().includes(Buffer.from('未承認の別件')),false);
     assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all(),[{name:'received_requests'}]);
   } finally {db.close();}
 });
