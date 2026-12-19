@@ -183,6 +183,14 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorRepo
         `decision=${phase2Settings.chatSearch.decisionProvider}, shadowOnly=${phase2Settings.chatSearch.shadowOnly}, ` +
         `maintenanceRoles=${phase2Settings.maintenance.roleIds.length}, reviewThreshold=${phase2Settings.moderation.reviewThreshold})`,
     });
+    checks.push({
+      id: 'phase2.chatSearch.delivery',
+      status: 'ok',
+      detail: (phase2Settings.chatSearch.shadowOnly
+        ? '雑談の投稿のみ送信を抑止します。'
+        : '雑談の返信が実配信され得る設定です。') +
+        '運営の告知や外部照会は別に動きます。この診断は実配信の成功を確認したものではありません。',
+    });
     if (phase2Settings.chatSearch.decisionProvider === 'jev') {
       checks.push(
         typesafeEnv.apiKey

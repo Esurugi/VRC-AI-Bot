@@ -1,3 +1,5 @@
+import { CONTEXT_AGE_MS } from '../core/qa/conversation.js';
+import { publicObservations } from '../platform/storage/repositories/sqlite-public-observations.js';
 import { ChannelType, PermissionFlagsBits } from 'discord.js';
 import {
   createGovernance,
@@ -159,7 +161,6 @@ function buildChatSearchRuntime(
   reader: EvidenceReaderPort,
   answer: AnswerPort,
   clock: Clock,
-  onTrace?: (trace: ChatSearchTrace) => void,
 ): ChatSearchRuntimeConfig {
   return {
     channelIds: settings.chatSearch.channelIds,
@@ -239,7 +240,6 @@ function buildChatSearchRuntime(
       }
       return { status: 'uncertain', reason: sent.error };
     },
-    ...(onTrace ? { onTrace } : {}),
   };
 }
 
@@ -353,11 +353,12 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       options.searchProvider ??
       buildSearchProvider(phase2Settings, env, clock, options.fetchImpl, logger);
     const reader = options.evidenceReader ?? new PublicEvidenceReader(transport);
-    const answer: AnswerPort =
-      options.answerPort ??
-      (answerLlm
-        ? new ChatSearchAnswerAdapter(answerLlm, { nowMs: () => clock.now().getTime() })
-        : { compose: async () => Result.err('disabled') });
+    const adapterClock = { nowMs: () => clock.now().getTime() };
+    // A paid search-answer opt-in does not authorize charging for greetings.
+    const persona = llm ? new ChatSearchAnswerAdapter(llm, adapterClock) : undefined;
+    const answer: AnswerPort = options.answerPort ?? (answerLlm
+      ? new ChatSearchAnswerAdapter(answerLlm, adapterClock)
+      : { compose: async () => Result.err('disabled') });
 
     const phase2Ui = createPhase2GovernanceUiHandler({
       guildId,
@@ -378,9 +379,32 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       reader,
       answer,
       clock,
-      options.onChatSearchTrace,
     );
-    const chatSearchController = createChatSearchController(chatSearch, guildId, config.applicationId);
+    const chatSearchController = createChatSearchController({
+      ...chatSearch,
+      ...(persona ? { persona } : {}),
+      observations: publicObservations(services.db, CONTEXT_AGE_MS),
+      canSend(channelId) {
+        const client = gateway.getClient();
+        const ch = client.channels.cache.get(channelId);
+        const guild = client.guilds.cache.get(guildId);
+        if (!ch || !guild) return false;
+        const me = guild.members?.me;
+        if (!me) return !guild.members;
+        if (!('permissionsFor' in ch)) return false;
+        const permissions = ch.permissionsFor(me);
+        const send = ch.type === ChannelType.PublicThread || ch.type === ChannelType.AnnouncementThread
+          ? PermissionFlagsBits.SendMessagesInThreads : PermissionFlagsBits.SendMessages;
+        return Boolean(permissions?.has(PermissionFlagsBits.ViewChannel) && permissions.has(send));
+      },
+      onTrace(trace) {
+        if (/^(?:persona_|answer_|decision_|search_|read_)/u.test(trace.why)) {
+          const reason = trace.why.match(/rate_limited|budget_exhausted|config_missing|disabled|timeout|payment_required/u)?.[0];
+          logger.warn('[雑談] ' + (reason ?? 'unavailable') + '。設定と利用枠を確認してください。運営は継続します。');
+        }
+        options.onChatSearchTrace?.(trace);
+      },
+    }, guildId, config.applicationId);
 
     const runtime: Runtime = {
       gateway,
@@ -401,8 +425,12 @@ export function createPhase2Runtime(options: CreatePhase2RuntimeOptions): Compos
       governance,
       ...(llm ? { llm } : {}),
     };
-  } catch (error) {
-    services.close();
-    throw error;
+  } catch {
+    logger.warn('[雑談] 初期化できません。設定を確認してください。運営のみで起動します。');
+    return { phase2Enabled: false, settingsCheck, services, runtime: {
+      gateway, applicationId: config.applicationId, guildId,
+      handle: createHandler(config.schedule, gateway, services, config.testChannelId, clock, logger),
+      tick: () => services.publication.tick(), close: services.close,
+    } };
   }
 }

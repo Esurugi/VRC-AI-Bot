@@ -29,6 +29,9 @@ import { compileSearchQuery, DOMAIN_DICT_REV, sanitizeForExternal } from './doma
 import { InMemoryPublishReservationStore, makeClarificationQuestion } from './chat-search-reservations.js';
 import { acquireVerifiedEvidence } from './evidence-pipeline.js';
 
+import type { ChatPersonaPort } from '../../ports/chat-persona.js';
+import { conversationRequest, participate, saySomething } from './conversation.js';
+
 export { InMemoryPublishReservationStore };
 
 export interface ChatSearchEngineSettings extends GateSettings {
@@ -54,6 +57,7 @@ export interface ChatSearchPorts {
   readonly search: SearchProvider;
   readonly reader: EvidenceReaderPort;
   readonly answer: AnswerPort;
+  readonly persona?: Pick<ChatPersonaPort, 'chat'>;
   readonly reservations: PublishReservationStore;
   readonly publish: DiscordPublishPort;
   readonly nowMs: () => number;
@@ -66,6 +70,7 @@ export interface ChatSearchPorts {
     readonly visibility: ChatVisibility;
     readonly sourceDeleted: boolean;
     readonly sourceVersion: number;
+    readonly history?: readonly ChatEvent[];
     readonly followupsAfterSource: readonly ChatEvent[];
   };
 }
@@ -78,7 +83,7 @@ export class ChatSearchEngine {
 
   async process(trigger: ChatEvent, history: readonly ChatEvent[]): Promise<ChatSearchTrace> {
     const startedAt = this.ports.nowMs();
-    const deadlineAt = startedAt + this.settings.deadlineMs;
+    const deadlineAt = Math.min(trigger.at, startedAt) + this.settings.deadlineMs;
     const calls = { J: 0, W: 0, R: 0, F: 0, D: 0, FTS: 0 };
     const stageLatencyMs: Record<string, number> = {};
     let forbiddenSendoutCount = 0;
@@ -146,12 +151,20 @@ export class ChatSearchEngine {
       return makeTrace('silent', 'local_filtered');
     }
 
+    const mode = participate(trigger);
+    if (mode === 'silent') return makeTrace('silent', 'local_filtered');
+    const bound = bindConversationCandidates(trigger, history);
     const remainingMs = () => deadlineAt - this.ports.nowMs();
     const checkFreshness = (activeCandidate?: TopicCandidate): string | undefined => {
       if (this.ports.nowMs() >= deadlineAt) return 'deadline_exceeded';
       const snap = this.ports.getLatestState(trigger.guildId, trigger.channelId, trigger.threadId, trigger.id);
       if (snap.visibility !== 'public') return 'visibility_revoked';
       if (snap.sourceDeleted || snap.sourceVersion !== trigger.version) return 'stale';
+      const current = snap.history;
+      if (current && bound.sources.some(old =>
+        !current.some(e => e.id === old.id && e.version === old.version && e.text === old.text && !e.deleted))) {
+        return 'stale_context';
+      }
       if (activeCandidate && triggerMode === 'non_mention') {
         for (const f of snap.followupsAfterSource) {
           if (detectHumanResolution(trigger, activeCandidate, f)) return 'human_answered';
@@ -216,7 +229,10 @@ export class ChatSearchEngine {
 
       const tPub = this.ports.nowMs();
       calls.D++;
-      const pubOut = await this.ports.publish.publish(payload, { deadlineMs: Math.max(50, remainingMs()) });
+      const pubOut = await this.ports.publish.publish(payload, {
+        deadlineMs: Math.max(50, remainingMs()),
+        current: () => !checkFreshness(activeCandidate),
+      });
       stageLatencyMs.publish = this.ports.nowMs() - tPub;
 
       if (pubOut.status === 'sent') {
@@ -243,15 +259,32 @@ export class ChatSearchEngine {
       return makeTrace('silent', 'publish_failed');
     };
 
-    // 3) ContextBinder
-    const bound = bindConversationCandidates(trigger, history);
+    if (trigger.clarificationPending && !bound.candidates.some(c => c.sourceMessageId === trigger.id)) {
+      return makeTrace('silent', 'already_clarified');
+    }
+    if (mode === 'social') {
+      const stale = checkFreshness();
+      if (stale) return makeTrace('silent', stale);
+      if (!this.ports.persona) return makeTrace('silent', 'persona_config_missing');
+      const t = this.ports.nowMs();
+      recordExternalCall('F');
+      const result = await saySomething(this.ports.persona, conversationRequest(trigger, bound.sources));
+      stageLatencyMs.answer = this.ports.nowMs() - t;
+      if ('error' in result) return makeTrace('silent', 'persona_' + result.error);
+      return publishGuarded('reply', 'conversation', 'chat', result.text);
+    }
+    if (triggerMode === 'mention' && bound.candidates.length > 1 &&
+        !bound.candidates.some(c => c.sourceMessageId === trigger.id)) {
+      return publishGuarded('clarify', 'ambiguous_mention', 'clarify:ambiguous_mention',
+        makeClarificationQuestion(bound.candidates));
+    }
     if (bound.candidates.length === 0) {
       if (triggerMode === 'non_mention') return makeTrace('silent', 'ambiguous');
       return await publishGuarded(
         'clarify',
         'unknown_subject',
         'clarify:unknown_subject',
-        'どの製品・ツールのこと？正式名がわかれば調べてみるよ。',
+        'どの話の続きか、ひとこと教えてくれる？',
       );
     }
 
@@ -396,6 +429,7 @@ export class ChatSearchEngine {
     const answerRes = await this.ports.answer.compose({
       triggerMode,
       sanitizedQuestion: sanitizeForExternal(trigger.text),
+      conversation: bound.sanitizedExcerpt,
       candidate: selectedCandidate,
       focus: selectedFocus,
       evidence,
@@ -422,6 +456,9 @@ export class ChatSearchEngine {
     }
     const cleanBody = composed.text.trim();
     if (!cleanBody) return makeTrace('silent', 'empty_answer');
+    if (triggerMode === 'non_mention' && /[？?]/u.test(cleanBody)) {
+      return makeTrace('silent', 'unsolicited_question');
+    }
     const finalContent = `${cleanBody}\n出典: ${evidence.url}`;
 
     // 9-10) Unified Pre-Publish Gate

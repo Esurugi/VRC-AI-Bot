@@ -6,6 +6,7 @@ import {
   Client,
   Events,
   GatewayIntentBits,
+  Partials,
   TextChannel,
   NewsChannel,
   ThreadChannel,
@@ -96,7 +97,8 @@ export class DiscordGatewayImpl implements DiscordGateway {
       ? [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent]
       : [GatewayIntentBits.Guilds];
 
-    this.client = new Client({ intents });
+    // Recovered context was fetched uncached. Edit/delete packets must still reach the controller.
+    this.client = new Client({ intents, partials: config.phase2Enabled ? [Partials.Message] : [] });
 
     this.client.once(Events.ClientReady, () => {
       this.ready = true;
@@ -325,7 +327,7 @@ export class DiscordGatewayImpl implements DiscordGateway {
         content,
         allowedMentions: mapAllowedMentions(allowedMentions),
         ...(replyToMessageId
-          ? { reply: { messageReference: replyToMessageId, failIfNotExists: false } }
+          ? { reply: { messageReference: replyToMessageId, failIfNotExists: true } }
           : {}),
       };
       const message = await channel.send(payload);
@@ -344,6 +346,7 @@ export class DiscordGatewayImpl implements DiscordGateway {
           channel.type === ChannelType.AnnouncementThread) return channel;
       return null;
     } catch {
+      console.warn('[Discord] 送信先のチャンネルを取得できません。接続と権限を確認してください。');
       return null;
     }
   }

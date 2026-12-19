@@ -506,44 +506,14 @@ sequenceDiagram
 - **ガバナンス（`src/core/governance/governance.ts`, `src/platform/storage/repositories/sqlite-governance-store.ts`）**：`createGovernance(options)` ＋ `GovernanceStore` ポート。非公開保守下書き登録/承認（`private-draft` 限定・自己承認拒否）、段階的違反検知（`none` / `warning` / `human-review`、`action: 'human_review_only'`・自動制裁なし）、誤判定取消を SQLite（`007_phase2_governance.sql`）へ永続化し、`/ops` の Ephemeral 日本語 UI から操作する。通常 Bot にコード実行・Git・PR・無許可外部送信能力を持たせない。
 - **単一設定パーサ（`src/platform/phase2-settings.ts`）**：`parsePhase2Settings` / `loadPhase2SettingsFromEnv`。起動（`main.ts` / `phase2-runtime.ts`）・`doctor.ts`・`command-registry.ts` の 3 入口で共通利用し、未設定は Phase 1 既定互換、不正設定は入力生値をエコーせず安全に無効化する。
 
-### 8.2 Phase 3 独立分離ポート：`src/ports/chat-persona.ts`（雑談ペルソナ・ティラピコ口調 B）
+### 8.2 雑談の判断と再開
 
-```typescript
-export interface ChatPersonaRequest {
-  message: string;
-  guildId: string;
-  channelId: string;
-  userId: string;
-  threadId?: string;
-  conversationHistory?: ChatPersonaHistoryEntry[];
-  systemPromptOverride?: string;
-}
+- [会話への参加判断](../src/core/qa/conversation.ts) が、明示の雑談、事実確認、見送りを分ける。日常の返事は [ChatPersonaPort](../src/ports/chat-persona.ts) の chat を通る。知見保存や運営の返信は生成しない。検索回答に専用モデルを許可しても日常の雑談は無料枠に留める。
+- 返信先は同じ場所の参照を優先し、無関係な直近発言を混ぜない。引用のない続きは同じ場の直近 5 分・最大 8 件に絞る。候補が複数残れば明示時だけ一問確認する。
+- [公開履歴の照合](../src/app/conversation-context.ts) は、公開時の発言 ID・場所・日時と内容を照合するためのハッシュを SQLite に記録する。本文をこの表に保存しない。新規の明示呼びかけで必要なときだけ同じ場所の履歴を再取得し、記録に一致しない発言、削除や編集で無効になった内容、非公開の親を除く。古い記録は次の記録時に掃除する。再取得した発言自体は処理の起点にしない。
+- 雑談と補足検索は送信先の公開範囲、期限、元の発言と参照先、送信権限、配信予約を共通で確認する。失敗理由のログに会話本文を残さない。運営単独の起動は雑談の判定・生成を呼び出さない。
 
-export interface ChatPersonaResponse {
-  reply: string;
-  model: string;
-  tokensUsed?: number;
-  latencyMs: number;
-  finishReason: 'stop' | 'length' | 'content_filter' | 'tool_calls' | 'error';
-}
-
-export interface ChatPersonaHealthStatus {
-  healthy: boolean;
-  model: string;
-  degraded: boolean;
-  degradationReason?: 'rate_limited' | 'budget_exhausted' | 'api_error' | 'config_missing';
-  requestsRemainingMinute?: number;
-  requestsRemainingDay?: number;
-  lastError?: string;
-  lastSuccessAt?: string;
-}
-
-export interface ChatPersonaPort {
-  chat(request: ChatPersonaRequest): Promise<Result<ChatPersonaResponse, string>>;
-  getHealthStatus(): Promise<ChatPersonaHealthStatus>;
-  validateConfig(config: ChatPersonaConfig): Result<void, string>;
-}
-```
+[会話と切り戻しの確認手順](phase3-operations.md)
 
 ---
 

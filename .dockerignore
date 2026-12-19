@@ -17,6 +17,9 @@ coverage
 .pnpm-store
 docs
 implementation/docs
+config/phase2-config.json
+config/phase2-config.*.json
+!config/phase2-config.example.json
 config/ops-config.json
 config/ops-config.*.json
 !config/ops-config.example.json

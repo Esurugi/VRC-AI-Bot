@@ -34,6 +34,13 @@ export class SqliteChatPublishStore implements PublishReservationStore {
     return 'none';
   }
 
+  isClarification(guild: string, channel: string, reference: string): boolean {
+    return Boolean(this.client.prepare(`SELECT 1 FROM chat_search_reservations
+      WHERE guild_id=? AND channel_id=? AND (source_message_id=? OR sent_message_id=?)
+      AND topic_key LIKE 'clarify:%' AND state IN ('reserved','sent','uncertain') LIMIT 1`)
+      .get(guild, channel, reference, reference));
+  }
+
   isTopicInCooldown(guildId: string, scopeId: string, topicKey: string, nowMs: number): boolean {
     const db = this.client.getDatabase();
     const row = db
@@ -155,10 +162,17 @@ export class SqliteChatPublishStore implements PublishReservationStore {
 
   markUncertain(key: PublishReservationKey, nowMs: number): void {
     const tx = this.client.runImmediateTransaction((db) => {
-      db.prepare(
+      const row = db.prepare(
         "UPDATE chat_search_reservations SET state = 'uncertain', updated_at = ? " +
-          'WHERE guild_id = ? AND channel_id = ? AND source_message_id = ? AND version = ?',
+          "WHERE guild_id = ? AND channel_id = ? AND source_message_id = ? AND version = ? AND state = 'reserved'",
       ).run(nowMs, key.guildId, key.channelId, key.sourceMessageId, key.version);
+      // A missing ACK can still mean a delivery. Count that possibility exactly once.
+      if (row.changes && key.triggerMode === 'non_mention') {
+        db.prepare(
+          'INSERT INTO chat_search_daily_usage (jst_date, non_mention_count, updated_at) VALUES (?, 1, ?) ' +
+            'ON CONFLICT(jst_date) DO UPDATE SET non_mention_count = non_mention_count + 1, updated_at = excluded.updated_at',
+        ).run(jstDateFromMs(nowMs), nowMs);
+      }
     });
     if (!tx.ok) console.error(`[SqliteChatPublishStore] markUncertain failed: ${tx.error}`);
   }

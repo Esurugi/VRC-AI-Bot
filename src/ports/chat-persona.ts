@@ -12,7 +12,6 @@ export interface ChatPersonaRequest {
   userId: string;
   threadId?: string;
   conversationHistory?: ChatPersonaHistoryEntry[];
-  systemPromptOverride?: string;
 }
 
 export interface ChatPersonaHistoryEntry {

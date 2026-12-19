@@ -95,10 +95,15 @@ export class InMemoryPublishReservationStore implements PublishReservationStore 
     }
   }
 
-  markUncertain(key: PublishReservationKey, _nowMs: number): void {
+  markUncertain(key: PublishReservationKey, nowMs: number): void {
     const sk = this.sourceKey(key.guildId, key.channelId, key.sourceMessageId, key.version);
     const scopeId = key.threadId ?? key.channelId;
     const tk = this.topicKey(key.guildId, scopeId, key.topicKey);
+    if (this.sources.get(sk)?.state !== 'reserved') return;
+    if (key.triggerMode === 'non_mention') {
+      const day = formatJstDateFromMs(nowMs);
+      this.dailyNonMentionCounts.set(day, (this.dailyNonMentionCounts.get(day) ?? 0) + 1);
+    }
     this.sources.set(sk, { state: 'uncertain', topicScopeKey: tk, triggerMode: key.triggerMode });
   }
 
@@ -114,8 +119,9 @@ export function isSafeHttpsUrl(raw: string): boolean {
   try {
     const u = new URL(raw);
     return u.protocol === 'https:' && !u.username && !u.password && !/[\s<>]/u.test(raw);
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof TypeError) return false;
+    throw error;
   }
 }
 

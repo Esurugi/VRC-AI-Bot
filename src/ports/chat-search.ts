@@ -21,6 +21,9 @@ export interface ChatEvent {
   readonly text: string;
   readonly mentionsBot?: boolean;
   readonly replyToBot?: boolean;
+  readonly directedToOther?: boolean;
+  readonly self?: boolean;
+  readonly clarificationPending?: boolean;
   readonly deleted?: boolean;
   readonly isEdit?: boolean;
   readonly duplicate?: boolean;
@@ -186,6 +189,7 @@ export interface VisibleFtsPort {
 export interface AnswerComposeRequest {
   readonly triggerMode: 'mention' | 'non_mention';
   readonly sanitizedQuestion: string;
+  readonly conversation?: string;
   readonly candidate: TopicCandidate;
   readonly focus: DecisionFocus;
   readonly evidence: VerifiedEvidence;
@@ -240,6 +244,7 @@ export interface PublishReservationStore {
     cooldownMs: number,
     nonMentionDailyCap?: number,
   ): PublishReserveStatus;
+  isClarification?(guildId: string, channelId: string, reference: string): boolean;
   markSent(key: PublishReservationKey, messageId: string, nowMs: number, cooldownMs: number): void;
   markUncertain(key: PublishReservationKey, nowMs: number): void;
   markCancelled(key: PublishReservationKey, nowMs: number): void;
@@ -273,7 +278,7 @@ export type DiscordPublishOutcome =
   | { readonly status: 'failed'; readonly reason: string; readonly latencyMs: number };
 
 export interface DiscordPublishPort {
-  publish(payload: DiscordPublishPayload, options: { readonly deadlineMs: number }): Promise<DiscordPublishOutcome>;
+  publish(payload: DiscordPublishPayload, options: { readonly deadlineMs: number; readonly current?: () => boolean }): Promise<DiscordPublishOutcome>;
 }
 
 export interface ChatSearchTrace {
