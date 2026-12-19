@@ -15,3 +15,14 @@ for (const subject of ['参加条件','上限']) {
     assert.doesNotMatch(r.sent[0]?.content??'',/どの話の続き|Quest|PhysBones/u);
   }));
 }
+for (const name of ['陶笛練習会って上限は？','「陶笛練習会」の上限は？']) {
+  test('別題材で古い検索を続けない '+name,()=>withRoom(async r=>{
+    await r.boot();
+    await r.receive(r.message(quest));
+    await r.receive(r.message(name));
+    await r.receive(r.message(mention+name));
+    assert.deepEqual(r.searches,[]);
+    assert.equal(r.sent.length,1);
+    assert.match(r.sent[0]?.content??'',/資料|記事/u);
+  }));
+}
