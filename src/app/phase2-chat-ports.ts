@@ -222,7 +222,7 @@ export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort
         title: ev.title ?? '保存済み公開知見',
         body: ev.text,
         fetchedAt: ev.fetchedAt ?? new Date(0).toISOString(),
-        footnotes: extractConditionFootnotes(ev.text),
+        footnotes: extractConditionFootnotes(ev.text).map(note => note.replace(/[\uD800-\uDBFF]$/u, '')),
         kind: classifySourceKind(ev.sourceUrl),
       }));
     },

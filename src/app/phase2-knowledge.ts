@@ -230,7 +230,10 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
               if (!latest || latest.title !== row.title || latest.body_sha256 !== row.body_sha256) return false;
               const age = now - Date.parse(latest.fetched_at);
               return age >= 0 && age <= maxAge;
-            } catch { return false; }
+            } catch {
+              console.warn('[知見] 保存済み資料の公開状態を確認できなかったため使用を中止しました。');
+              return false;
+            }
           },
         });
       }

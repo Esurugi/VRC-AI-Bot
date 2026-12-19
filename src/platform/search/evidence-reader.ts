@@ -95,7 +95,7 @@ export function extractConditionFootnotes(
       (condHit ? 10 : 0) +
       (/cannot bypass|hard limit|footnote|disabled|bits\/weight|quantized size|default minimum displayed|search/i.test(s) ? 15 : 0) -
       crossPlatformPenalty;
-    if (score > 0) scored.push({ text: s.slice(0, 240).replace(/[\uD800-\uDBFF]$/u, ''), score, idx });
+    if (score > 0) scored.push({ text: s.slice(0, 240), score, idx });
   }
 
   return scored
