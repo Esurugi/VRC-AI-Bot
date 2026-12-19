@@ -1,7 +1,7 @@
 // src/core/qa/context-binder.ts
 // ScopeGate, LocalGate, ContextBinder, and freshness/human-answer detectors (zero external deps)
 
-import { CONTEXT_AGE_MS, CONTEXT_LIMIT, continuesTopic, isBoundary } from './conversation.js';
+import { CONTEXT_AGE_MS, CONTEXT_LIMIT, continuesTopic, isBoundary, QUESTION_OR_UNCERTAINTY_RE } from './conversation.js';
 import type { ChatEvent, TopicCandidate } from '../../ports/chat-search.js';
 import {
   detectExplicitPlatform,
@@ -35,8 +35,6 @@ const OBVIOUS_SOCIAL_RE =
 const DIRECTED_TO_PERSON_RE =
   /^(?:[A-Za-z0-9ぁ-んァ-ヶ一-龠]{1,16}(?:さん|くん|ちゃん|氏|殿)[、,\s])|(?:昨日何時に来た|元気[？?]|今どこ[？?])/u;
 
-const QUESTION_OR_UNCERTAINTY_RE =
-  /(?:[？?]|だっけ|なん[？?]?$|かな[？?]?$|自信ない|合ってる|同じ仕様|同じなん|使えるの|落ちるんだろ|どうだった|どうなん|足りる|制限|条件|研究|本当)/u;
 
 const SUBSTANTIVE_ANSWER_RE =
   /(?:戻らないよ|戻るよ|無効になる|公式に書いて|仕様だよ|違うよ|必要だよ|足りるよ|足りないよ|別仕様|区別されて|上限は|上限超えて|までなら|動くみたい|確認できた|だったよ|解決した)/u;
@@ -125,8 +123,11 @@ export function bindConversationCandidates(
   }
 
   // A missing reference must not silently bind to an unrelated nearby exchange.
+  const recent = [...sameScope].sort((a, b) => b.at - a.at).slice(0, CONTEXT_LIMIT);
+  const boundary = recent.findIndex(isBoundary);
+  const active = boundary < 0 ? recent : recent.slice(0, boundary);
   if (!trigger.replyTo && continuesTopic(trigger)) {
-    for (const e of [...sameScope].sort((a, b) => b.at - a.at).slice(0, CONTEXT_LIMIT)) {
+    for (const e of recent) {
       if (isBoundary(e)) {
         if (!e.directedToOther && subjectKeys(e).length && !/(?:解決|揃った)/u.test(e.text)) orderedSources.push(e);
         break;
@@ -137,9 +138,12 @@ export function bindConversationCandidates(
     }
   }
 
-  const correction = [...sameScope].sort((a,b) => b.at - a.at).find(e => {
+  // A correction can follow the quoted message, but never import a newer conversation into an old reply.
+  const anchor = orderedSources.find(m => m !== trigger && subjectKeys(m).length);
+  const correctionSources = trigger.replyTo && (!anchor || !active.includes(anchor))
+    ? orderedSources.slice(1) : active;
+  const correction = correctionSources.find(e => {
     if (e.authorId !== trigger.authorId || e.directedToOther || !/(?:訂正|ごめん|じゃなく|ではなく)/u.test(e.text)) return false;
-    const anchor = orderedSources.find(m => m !== trigger && subjectKeys(m).length);
     return (!anchor || e.at >= anchor.at) && Boolean(detectExplicitPlatform(e.text));
   });
   if (correction && !orderedSources.includes(correction)) orderedSources.push(correction);

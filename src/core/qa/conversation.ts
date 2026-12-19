@@ -4,6 +4,8 @@ import { extractTopicsFromText, sanitizeForExternal } from './domain-dictionary.
 
 export const CONTEXT_AGE_MS = 5 * 60_000;
 export const CONTEXT_LIMIT = 8;
+export const QUESTION_OR_UNCERTAINTY_RE =
+  /(?:[？?]|だっけ|なん[？?]?$|かな[？?]?$|自信ない|合ってる|同じ仕様|同じなん|使えるの|落ちるんだろ|どうだった|どうなん|足りる|制限|条件|研究|本当)/u;
 const fact = /(?:[?？]|どうな|だっけ|なぜ|教えて|調べて|確認して|知りたい|って何|どのくらい|仕様|自信ない|使えるの)/u;
 const reference = /(?:そこ|これ|それ|あれ|こっち|そっち|さっき|その|この|あの件|同じ|続き|例の|どっち|前の|だと|なら|自信ない|結局|どうな)/u;
 const greeting = /^(?:おはよ|こんにちは|こんばんは|おやすみ|おつかれ|お疲れ|ありがと|やっほ|ただいま|よろしく|はじめまして)/u;
@@ -30,7 +32,7 @@ export function participate(event: ChatEvent): Participation {
   }
   if (!text) return addressed ? 'fact' : 'silent';
   const namedSubject = extractTopicsFromText(text, event.id).length > 0;
-  const asksForFacts = fact.test(text) || /(?:上限|条件|研究|例外|制限|確認|探して|詳細)/u.test(text);
+  const asksForFacts = QUESTION_OR_UNCERTAINTY_RE.test(text) || fact.test(text) || /(?:上限|条件|研究|例外|制限|確認|探して|詳細)/u.test(text);
   if (namedSubject && asksForFacts) return 'fact';
   if (!namedSubject && (social.test(text) || (greeting.test(text) && !reference.test(text)))) {
     return addressed ? 'social' : 'silent';
