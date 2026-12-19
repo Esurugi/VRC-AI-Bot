@@ -124,7 +124,9 @@ export async function handleTicketApply(input: ButtonInteraction, env: TicketAct
   const ch = await env.getText(created.value);
   if (!ch || env.privateApplicant(ch, env.config, env.bot) !== env.user) {
     if (ch && typeof ch.delete === 'function') {
-      await ch.delete('Ticket initialization rollback').catch(() => undefined);
+      await ch.delete('Ticket initialization rollback').catch(() => {
+        console.warn('[LT] 申請チャンネルの初期化を取り消せませんでした。非公開設定を確認してください。');
+      });
     }
     return await env.reject('lt:apply', 'acl_verification_failed', '作成した申請チャンネルの非公開権限を確認できなかったため中断しました。Bot の権限順位を確認してください。');
   }
@@ -138,7 +140,9 @@ export async function handleTicketApply(input: ButtonInteraction, env: TicketAct
   const opened = await env.tickets.open(openCtx, {});
   if (!opened.ok) {
     if (typeof ch.delete === 'function') {
-      await ch.delete('Ticket initialization rollback').catch(() => undefined);
+      await ch.delete('Ticket initialization rollback').catch(() => {
+        console.warn('[LT] 申請チャンネルの初期化を取り消せませんでした。非公開設定を確認してください。');
+      });
     }
     return await env.reject('lt:apply', opened.error, formatLtErrorJa(opened.error, env.config));
   }
