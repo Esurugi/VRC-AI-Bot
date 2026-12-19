@@ -28,4 +28,3 @@ for (const kind of ['別件', '引用', '継続']) {
     assert.match(r.searches[0] ?? '', kind === '継続' ? /\bPC\b/u : /Quest/u);
   }));
 }
-
