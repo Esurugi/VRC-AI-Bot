@@ -73,7 +73,7 @@ for(const count of [4, 53]){
 }
 
 // VRC.06.01-01 申請時の権限が失効したと観測してから、古い版に新しい承認を付けない。
-for (const stage of ['確認後','再起動','承認済み']) {
+for (const stage of ['確認後','再起動','承認済み','確認応答中の確認者失効']) {
   test('観測された申請権限の失効 '+stage, async t=>{
     const client=new SqliteClient({path:':memory:'});
     t.after(()=>client.close());
@@ -91,6 +91,9 @@ for (const stage of ['確認後','再起動','承認済み']) {
       const input={user:{id:user,bot:false},id:'ev'+(++now),member:{roles},customId,inGuild:()=>true,guildId,
         fields:{getTextInputValue:(k:string)=>({draft_id:'private',version:'1',body:'案内を修正'} as Record<string,string>)[k]},
         editReply:async (m:MessageEditOptions)=>{
+          if(stage==='確認応答中の確認者失効' && customId==='p2:gov:review:private:1') {
+            await action('reviewer',[],'p2:gov:drafts');
+          }
           keys=[...JSON.stringify(m.components??[]).matchAll(/"custom_id":"([^"]+)"/gu)].map(match=>match[1]!);
         }};
       if(customId==='p2:gov:modal:draft') await ui.handleModalSubmit(input as never);
@@ -102,7 +105,7 @@ for (const stage of ['確認後','再起動','承認済み']) {
     const approved=await action('reviewer',['staff'],review);
     assert.ok(approved);
     if(stage==='承認済み') await action('reviewer',['staff'],approved);
-    await action('owner',[],'p2:gov:drafts');
+    if(stage!=='確認応答中の確認者失効') await action('owner',[],'p2:gov:drafts');
     if(stage==='再起動')ui=open();
     const later=stage==='再起動'?await action('reviewer',['staff'],review):approved;
     if(later)await action('reviewer',['staff'],later);

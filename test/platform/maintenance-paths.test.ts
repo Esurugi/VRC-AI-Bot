@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Database from 'better-sqlite3';
+import { SqliteClient } from '../../src/platform/storage/sqlite-client.js';
 import { receiveApproved } from '../../src/maintenance-receive.js';
 
 // VRC.06.01-02 前提 承認済み1件 もし 保存できない・送信元と同じ場所への指定 ならば 受領を報告せず、送信元を変えない
@@ -27,3 +28,44 @@ for (const testCase of ['memory','trailing', 'sourceTrailing']) {
     }finally{rmSync(dir,{recursive:true,maxRetries:4,retryDelay:100})}
   });
 }
+
+// VRC.06.01-02 受領済みの原文と、移行前に承認した版のどちらも変えない。
+test('旧010で承認した本文は更新後も保持し、型の異なる受取先への書込を拒む', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'approval-upgrade-'));
+  const path = join(dir, 'source.db');
+  const inbox = join(dir, 'inbox.db');
+  const guild = '100000000000000001';
+  try {
+    const migrationsDir = join(dir, 'old');
+    mkdirSync(migrationsDir);
+    for (const file of readdirSync('migrations').filter(name => /^00[1-9]_.+\.sql$/u.test(name))) {
+      copyFileSync(join('migrations', file), join(migrationsDir, file));
+    }
+    writeFileSync(join(migrationsDir, '010_maintenance_body.sql'), `-- Existing ID-only approvals remain records. They never enter the receiver inbox.
+ALTER TABLE governance_drafts ADD COLUMN body TEXT CHECK(body IS NULL OR length(body) BETWEEN 1 AND 1200);
+ALTER TABLE governance_approvals ADD COLUMN body TEXT CHECK(body IS NULL OR length(body) BETWEEN 1 AND 1200);
+`);
+    const old = new SqliteClient({ path, migrationsDir });
+    try {
+      assert.ok(old.applyMigrations().ok);
+      old.prepare(`INSERT INTO governance_approvals
+        (guild_id,draft_id,version,event_id,actor_id,approved_at_ms,body) VALUES (?,'x',1,'event','reviewer',1,'00123')`).run(guild);
+    } finally { old.close(); }
+    const updated = new SqliteClient({ path });
+    try {
+      assert.ok(updated.applyMigrations().ok);
+      assert.deepEqual(updated.prepare('SELECT body FROM governance_approvals').get(), { body: '00123' });
+    } finally { updated.close(); }
+    const changed = new Database(inbox);
+    try {
+      changed.exec(`CREATE TABLE received_requests (
+        guild_id TEXT, draft_id TEXT, version INTEGER, body INTEGER, approved_at_ms INTEGER,
+        received_at_ms INTEGER, PRIMARY KEY (guild_id,draft_id,version)) STRICT`);
+    } finally { changed.close(); }
+    assert.equal(receiveApproved(path, inbox, guild).ok, false);
+    const check = new Database(inbox, { readonly: true });
+    try { assert.deepEqual(check.prepare('SELECT * FROM received_requests').all(), []); }
+    finally { check.close(); }
+    assert.equal(receiveApproved(path, join(dir, 'isolated.db'), guild).ok, true);
+  } finally { rmSync(dir, { recursive: true, maxRetries: 4, retryDelay: 100 }); }
+});
