@@ -1,4 +1,5 @@
 import { ActionRowBuilder, ModalBuilder, TextInputBuilder, TextInputStyle } from 'discord.js';
+import type { LtSlot } from '../../core/ops/domain/schedule.js';
 import type { LtActiveRegistration, LtProposal } from '../../core/ops/domain/lt-ticket.js';
 import type { IsoDate } from '../../shared/types.js';
 import type { DateMenuAction } from './ops-ui.js';
@@ -32,7 +33,7 @@ export function buildApplicantDraftModal(userId: string): ModalBuilder {
 
 export function buildProposeModal(
   ticketId: string,
-  defaultDate: IsoDate,
+  suggestion: LtSlot | undefined,
   maxSlots: number,
   previous?: LtProposal,
 ): ModalBuilder {
@@ -46,9 +47,17 @@ export function buildProposeModal(
   const summary = new TextInputBuilder()
     .setCustomId('summary').setLabel('公開概要（任意・告知に掲載）').setRequired(false).setMaxLength(700).setStyle(TextInputStyle.Paragraph);
   if (previous?.publicSummary) summary.setValue(previous.publicSummary);
+  const date = new TextInputBuilder().setCustomId('date').setLabel('開催日（月曜日 YYYY-MM-DD）')
+    .setRequired(true).setMaxLength(10).setStyle(TextInputStyle.Short);
+  const slot = new TextInputBuilder().setCustomId('slot').setLabel(`枠番号（1〜${maxSlots}）`)
+    .setRequired(true).setMaxLength(4).setStyle(TextInputStyle.Short);
+  if (suggestion) {
+    date.setValue(suggestion.eventDate);
+    slot.setValue(String(suggestion.slotIndex));
+  }
   modal.addComponents(
-    textRow(new TextInputBuilder().setCustomId('date').setLabel('開催日（月曜日 YYYY-MM-DD）').setValue(previous?.eventDate ?? defaultDate).setRequired(true).setMaxLength(10).setStyle(TextInputStyle.Short)),
-    textRow(new TextInputBuilder().setCustomId('slot').setLabel(`枠番号（1〜${maxSlots}）`).setValue(String(previous?.slotIndex ?? 1)).setRequired(true).setMaxLength(4).setStyle(TextInputStyle.Short)),
+    textRow(date),
+    textRow(slot),
     textRow(speaker),
     textRow(title),
     textRow(summary),

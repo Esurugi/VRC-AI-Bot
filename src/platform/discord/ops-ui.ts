@@ -6,7 +6,6 @@ import {
   StringSelectMenuOptionBuilder,
 } from 'discord.js';
 import type { LtTicketSummary } from '../../core/ops/domain/lt-ticket.js';
-import { diagnoseLtSlot } from '../../core/ops/domain/schedule.js';
 import type { OpsScheduleConfig } from '../../core/ops/domain/types.js';
 import { addDays, formatIsoDateJst, resolveNextMondayIsoDate } from '../../shared/time-jst.js';
 import type { ChannelId, IsoDate } from '../../shared/types.js';
@@ -44,13 +43,6 @@ export function listSelectableMondays(config: OpsScheduleConfig, now: Date, coun
 
 export function defaultSelectableMonday(config: OpsScheduleConfig, now: Date): IsoDate {
   return listSelectableMondays(config, now, 1)[0] ?? config.firstEventDate;
-}
-
-export function defaultProposableMonday(config: OpsScheduleConfig, now: Date): IsoDate {
-  for (const candidate of listSelectableMondays(config, now, 16)) {
-    if (diagnoseLtSlot(config, candidate, 1, now) === null) return candidate;
-  }
-  return defaultSelectableMonday(config, now);
 }
 
 export function buildMainMenuContent(testChannelId?: ChannelId): string {

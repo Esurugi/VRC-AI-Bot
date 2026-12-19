@@ -1,12 +1,13 @@
-import { SystemClock, type Clock, type RegistrationId, type TicketId } from '../../../shared/types.js';
+import { SystemClock, type Clock, type GuildId, type IsoDate, type RegistrationId, type TicketId } from '../../../shared/types.js';
 import type {
   LtAdjustment, LtCandidate, LtContext, LtDraft, LtError, LtProposal, LtProposalRef,
   LtResult, LtStore, LtTicketSummary,
 } from '../domain/lt-ticket.js';
-import { diagnoseLtSlot } from '../domain/schedule.js';
+import { diagnoseLtSlot, suggestLtSlot, type LtSlot, type OccupiedSlot } from '../domain/schedule.js';
 import type { OpsScheduleConfig } from '../domain/types.js';
 
 interface ChannelStore extends LtStore {
+  occupied(guild: GuildId, dates: readonly IsoDate[]): LtResult<readonly OccupiedSlot[]>;
   lookup(ctx: LtContext, operator: boolean): LtResult<{ ticketId: TicketId }>;
 }
 
@@ -49,6 +50,14 @@ export class LtTicketService {
 
   async inspect(ctx: LtContext): Promise<LtResult<LtTicketSummary>> {
     return this.operator(ctx) ? this.store.inspect(ctx) : denied;
+  }
+
+  suggest(ctx: LtContext, dates: readonly IsoDate[], previous?: LtSlot): LtResult<LtSlot | undefined> {
+    if (!this.operator(ctx)) return denied;
+    const occupied = this.store.occupied(ctx.guildId, previous ? [...dates, previous.eventDate] : dates);
+    if (!occupied.ok) return occupied;
+    return { ok: true, value: suggestLtSlot(this.config, this.clock.now(),
+      dates, occupied.value, previous) };
   }
 
   async propose(ctx: LtContext, input: LtCandidate): Promise<LtResult<LtProposal>> {

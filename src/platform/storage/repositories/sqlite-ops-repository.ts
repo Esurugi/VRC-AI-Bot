@@ -9,6 +9,8 @@ import type {
 import type { LtTicketStatus, PublicLtRegistration } from '../../../core/ops/domain/types.js';
 import type { OpsRepository } from '../../../core/ops/ports/ops-repository.js';
 
+import type { OccupiedSlot } from '../../../core/ops/domain/schedule.js';
+
 type Db = Database.Database;
 const invalid = { ok: false, error: 'invalid_state' } as const;
 const notFound = { ok: false, error: 'ticket_not_found' } as const;
@@ -228,6 +230,19 @@ export class SqliteOpsRepository implements LtStore, Pick<OpsRepository, 'listCo
             .run(now, now, now, id, ctx.guildId, ctx.channelId);
       return result.changes === 1 ? done : invalid;
     });
+  }
+
+  occupied(guild: GuildId, dates: readonly IsoDate[]): LtResult<readonly OccupiedSlot[]> {
+    if (!dates.length) return { ok: true, value: [] };
+    const placeholders = dates.map(() => '?').join(',');
+    try {
+      // One statement gives both halves the same SQLite read snapshot.
+      const entries = this.client.prepare(`SELECT event_date AS eventDate, slot_index AS slotIndex
+        FROM lt_registrations WHERE guild_id=? AND status='confirmed' AND event_date IN (${placeholders})
+        UNION ALL SELECT event_date, NULL FROM meetup_occurrences
+        WHERE is_skipped=1 AND event_date IN (${placeholders})`).all(guild, ...dates, ...dates) as OccupiedSlot[];
+      return { ok: true, value: entries };
+    } catch { return failed; }
   }
 
   async listConfirmedRegistrationsByDate(guild: GuildId, date: IsoDate):

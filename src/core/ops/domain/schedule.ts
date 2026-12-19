@@ -27,3 +27,30 @@ export function diagnoseLtSlot(config: OpsScheduleConfig, date: IsoDate, slot: n
 export function validLtSlot(config: OpsScheduleConfig, date: IsoDate, slot: number, now: Date): boolean {
   return diagnoseLtSlot(config, date, slot, now) === null;
 }
+
+export interface LtSlot {
+  readonly eventDate: IsoDate;
+  readonly slotIndex: number;
+}
+
+export interface OccupiedSlot {
+  readonly eventDate: IsoDate;
+  /** A cancelled meeting blocks the whole day. */
+  readonly slotIndex: number | null;
+}
+
+// A suggestion is advisory. Only confirmation can claim a slot.
+export function suggestLtSlot(config: OpsScheduleConfig, now: Date, dates: readonly IsoDate[],
+  occupied: readonly OccupiedSlot[], previous?: LtSlot): LtSlot | undefined {
+  const free = (date: IsoDate, slot: number) => validLtSlot(config, date, slot, now)
+    && !occupied.some(row => row.eventDate === date && (row.slotIndex === null || row.slotIndex === slot));
+  if (previous && free(previous.eventDate, previous.slotIndex)) {
+    return { eventDate: previous.eventDate, slotIndex: previous.slotIndex };
+  }
+  for (const eventDate of dates) {
+    for (let slotIndex = 1; slotIndex <= config.maxSlotsPerMeetup; slotIndex++) {
+      if (free(eventDate, slotIndex)) return { eventDate, slotIndex };
+    }
+  }
+  return undefined;
+}
