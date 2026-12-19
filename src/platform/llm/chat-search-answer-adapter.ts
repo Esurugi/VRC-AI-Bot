@@ -128,7 +128,11 @@ export class ChatSearchAnswerAdapter implements AnswerPort, ChatPersonaPort {
     }
     messages.push({ role: 'user', content: request.message });
 
-    const shortChat = this.llm.canSkipChatReasoning && Array.from(request.message).length <= 256;
+    // Keep default reasoning for questions that reach this adapter through
+    // a greeting or another social phrase. This does not re-route messages.
+    const question = /[?？]|何|いつ|どこ|いくら|なぜ|どうやって|だっけ|ますか|ですか|教えて|調べ|確認して|知りたい|\b(?:when|where|how|what|which|who|why)\b/iu;
+    const shortChat = this.llm.canSkipChatReasoning && !question.test(request.message) &&
+      Array.from(request.message).length <= 256;
     const res = await this.llm.complete({
       messages, temperature: 0.5,
       ...(shortChat ? { reasoning: { enabled: false } } : {}),
