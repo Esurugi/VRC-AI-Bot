@@ -207,6 +207,7 @@ export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort
         ...(platform ? { platform } : {}),
         ...(version ? { version } : {}),
         accept(text, fetchedAt) {
+          if (platform && /(?:人数|会場|来場者|講演|勉強会|大会|発表会|参加者).{0,16}(?:上限|制限|定員)/u.test(text)) return false;
           const age = nowMs - Date.parse(fetchedAt);
           return age >= 0 && age <= maxAgeMs && extractConditionFootnotes(text).length > 0;
         },
@@ -217,6 +218,7 @@ export function buildVisibleFtsPort(knowledge: KnowledgeService): VisibleFtsPort
       });
       return recalled.externalEvidence.map((ev) => ({
         url: ev.sourceUrl,
+        ...(ev.isCurrent ? { isCurrent: (clock: number) => ev.isCurrent!(clock, maxAgeMs) } : {}),
         title: ev.title ?? '保存済み公開知見',
         body: ev.text,
         fetchedAt: ev.fetchedAt ?? new Date(0).toISOString(),

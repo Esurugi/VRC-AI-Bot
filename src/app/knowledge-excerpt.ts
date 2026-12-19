@@ -18,11 +18,17 @@ function excerpts(body: string, platform: string | undefined): string[] {
   const runs: string[] = [];
   let current = '';
   const other = platform === 'PC' ? mobile : pc;
+  let include = false;
+  const wanted = platform === 'PC' ? pc : mobile;
   for (const part of body.split(/(?<=[。！？\n])/u)) {
     if (other.test(part)) {
       if (current) runs.push(current);
       current = '';
-    } else current += part;
+      include = false;
+    } else {
+      if (wanted.test(part)) include = true;
+      if (include) current += part;
+    }
   }
   if (current) runs.push(current);
   return runs;
@@ -37,11 +43,12 @@ function safeSlice(text: string, start: number, end: number): string {
 export interface KnowledgeConditions {
   readonly platform?: string;
   readonly version?: string;
+  readonly selectArticle?: (body: string) => string | undefined;
   readonly accept?: (excerpt: string, fetchedAt: string) => boolean;
 }
 
 export function findExcerpt(title: string, body: string, patterns: readonly RegExp[],
-  { platform, version, accept }: KnowledgeConditions, fetchedAt: string): string | undefined {
+  { platform, version, accept, selectArticle }: KnowledgeConditions, fetchedAt: string): string | undefined {
   if (!patterns.every(p => p.test(title) || p.test(body))) return;
   const variant = version ? termPattern(version) : undefined;
   const device = platform === 'PC' ? pc : platform === 'Quest' ? mobile : undefined;
@@ -49,6 +56,12 @@ export function findExcerpt(title: string, body: string, patterns: readonly RegE
   let bestScore = -1;
   const width = 480;
   for (const run of excerpts(body, platform)) {
+    if (!patterns.every(pattern => pattern.test(title) || pattern.test(run))) continue;
+    if (selectArticle) {
+      const selected = selectArticle(run);
+      if (selected && (!device || device.test(run)) && (!accept || accept(selected, fetchedAt))) return selected;
+      continue;
+    }
     for (let pos = 0; pos < run.length; pos += width / 2) {
       const text = safeSlice(run, pos, pos + width);
       if (device && !device.test(text)) continue;

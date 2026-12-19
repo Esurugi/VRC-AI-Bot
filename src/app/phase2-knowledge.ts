@@ -43,6 +43,8 @@ export interface KnowledgeRecall extends Context, KnowledgeConditions {
 export type KnowledgeRecallInput = KnowledgeRecall;
 
 interface SourceRow {
+  id: number;
+  body_sha256: string;
   source_url: string;
   title: string;
   body: string;
@@ -54,7 +56,7 @@ export interface KnowledgeRecallResult {
   total: number;
   sources: string[];
   reply: string;
-  externalEvidence: Array<{ sourceUrl: string; text: string; title?: string; fetchedAt?: string }>;
+  externalEvidence: Array<{ sourceUrl: string; text: string; title?: string; fetchedAt?: string; isCurrent?: (now: number, maxAge: number) => boolean }>;
 }
 
 export interface KnowledgeService {
@@ -193,7 +195,7 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
     const { join, match, params, patterns } = matchingWords(q);
     const rows = db
       .prepare(
-        'SELECT d.source_url,d.title,d.body,d.scope,d.fetched_at FROM knowledge_documents d' +
+        'SELECT d.id,d.body_sha256,d.source_url,d.title,d.body,d.scope,d.fetched_at FROM knowledge_documents d' +
           join +
           "WHERE d.guild_id=? AND (d.scope='public' OR (d.scope='limited' AND ?=1 AND d.channel_id=?)) AND " +
           match +
@@ -202,7 +204,11 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
       .iterate(x.guildId, local ? 1 : 0, x.channelId, ...params) as Iterable<SourceRow>;
     const result = empty();
     const lines: string[] = [];
+    const seen = new Set<string>();
     for (const row of rows) {
+      const key = row.scope + ':' + row.source_url;
+      if (seen.has(key)) continue;
+      seen.add(key);
       if (x.includeDocument && !x.includeDocument(row.title)) continue;
       const text = findExcerpt(row.title, row.body, patterns, x, row.fetched_at);
       if (text === undefined) continue;
@@ -216,6 +222,16 @@ export function createKnowledge(client: SqliteClient, transport: KnowledgeTransp
           text,
           title: row.title,
           fetchedAt: row.fetched_at,
+          isCurrent(now, maxAge) {
+            try {
+              const latest = db.prepare(`SELECT title,body_sha256,fetched_at FROM knowledge_documents
+                WHERE guild_id=? AND scope='public' AND source_url=? ORDER BY fetched_at DESC,id DESC LIMIT 1`)
+                .get(x.guildId, row.source_url) as SourceRow | undefined;
+              if (!latest || latest.title !== row.title || latest.body_sha256 !== row.body_sha256) return false;
+              const age = now - Date.parse(latest.fetched_at);
+              return age >= 0 && age <= maxAge;
+            } catch { return false; }
+          },
         });
       }
     }

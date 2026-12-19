@@ -168,6 +168,7 @@ export interface EvidenceReaderPort {
 }
 
 export interface VisibleFtsHit {
+  readonly isCurrent?: (now: number) => boolean;
   readonly url: string;
   readonly title: string;
   readonly body: string;

@@ -30,6 +30,7 @@ import { InMemoryPublishReservationStore, makeClarificationQuestion } from './ch
 import { acquireVerifiedEvidence } from './evidence-pipeline.js';
 
 import type { ChatPersonaPort } from '../../ports/chat-persona.js';
+import { articleForQuestion, unavailableArticle } from './article-subject.js';
 import { conversationRequest, participate, saySomething } from './conversation.js';
 
 export { InMemoryPublishReservationStore };
@@ -154,13 +155,12 @@ export class ChatSearchEngine {
     const mode = participate(trigger);
     if (mode === 'silent') return makeTrace('silent', 'local_filtered');
     const context = bindConversationCandidates(trigger, history);
-    const saved = mode === 'fact' && !context.candidates.some(c => c.sourceMessageId === trigger.id)
-      ? this.ports.fts.findArticle?.(trigger, startedAt, this.settings.ftsMaxAgeMs)
-      : undefined;
-    const newSubject = /^(?!(?:この|その|例の|さっき|それ|あれ|これ))[ぁ-ヿ一-龠]{3,64}の(?:参加条件|条件|記事|資料|参加方法|定員|上限|何人|人数|参加費|料金|開催日|日時)/u
-      .test(sanitizeForExternal(trigger.text)) && !context.candidates.some(c => c.sourceMessageId === trigger.id);
-    const bound = saved || newSubject ? { ...context, candidates: saved ? [saved.candidate] : [], sources: [trigger],
+    const article = mode === 'fact' ? articleForQuestion(trigger, context.sources, context.candidates,
+      this.ports.fts, startedAt, this.settings.ftsMaxAgeMs) : undefined;
+    const saved = article?.saved;
+    const bound = article ? { ...context, candidates: saved ? [saved.candidate] : [], sources: article.sources,
       sanitizedExcerpt: sanitizeForExternal(trigger.text) } : context;
+    let validEvidence: ((now: number) => boolean) | undefined;
     const remainingMs = () => deadlineAt - this.ports.nowMs();
     const checkFreshness = (activeCandidate?: TopicCandidate): string | undefined => {
       if (this.ports.nowMs() >= deadlineAt) return 'deadline_exceeded';
@@ -238,7 +238,7 @@ export class ChatSearchEngine {
       calls.D++;
       const pubOut = await this.ports.publish.publish(payload, {
         deadlineMs: Math.max(50, remainingMs()),
-        current: () => !checkFreshness(activeCandidate),
+        current: () => !checkFreshness(activeCandidate) && (!extra || !validEvidence || validEvidence(this.ports.nowMs())),
       });
       stageLatencyMs.publish = this.ports.nowMs() - tPub;
 
@@ -291,7 +291,7 @@ export class ChatSearchEngine {
         'clarify',
         'unknown_subject',
         'clarify:unknown_subject',
-        newSubject ? 'その条件を確認できる資料が見つからなかったよ。どの記事を見ればいい？'
+        article ? 'その条件を確認できる資料が見つからなかったよ。どの記事を見ればいい？'
           : 'どの話の続きか、ひとこと教えてくれる？',
       );
     }
@@ -395,7 +395,7 @@ export class ChatSearchEngine {
     );
     compiledQueryStr = compiled.query;
 
-    const questionPlatform = /\bquest\s*(?:air\s*)?link\b/iu.test(trigger.text)
+    const questionPlatform = /\bquest\s*(?:air\s*)?link\b/iu.test(trigger.text.split(/(?:じゃなく|ではなく|でなく)/u).at(-1)!)
       ? 'PC' : bound.explicitPlatformOverride;
     const evOut = await acquireVerifiedEvidence({
       ...(saved ? { saved: saved.evidence } : {}),
@@ -419,7 +419,11 @@ export class ChatSearchEngine {
       reader: this.ports.reader,
     });
 
+    const expired = () => triggerMode === 'non_mention' ? makeTrace('silent', 'saved_article_unavailable') :
+      publishGuarded('fallback_unknown', 'saved_article_unavailable', selectedCandidate.topicKey,
+        unavailableArticle(selectedCandidate.entity, trigger.text), selectedCandidate);
     if (!evOut.ok) {
+      if (evOut.reason === 'saved_article_unavailable') return expired();
       if (evOut.abortSilent || triggerMode === 'non_mention') return makeTrace('silent', evOut.reason);
       return await publishGuarded(
         'fallback_unknown',
@@ -430,12 +434,14 @@ export class ChatSearchEngine {
       );
     }
     const evidence = evOut.evidence;
+    validEvidence = evOut.isCurrent;
 
     // 7-8) Pre-Compose Freshness + Final AnswerPort (max 1)
     const beforeComposeFresh = checkFreshness(selectedCandidate);
     if (beforeComposeFresh) return makeTrace('silent', beforeComposeFresh);
     if (remainingMs() <= 200) return makeTrace('silent', 'deadline_exceeded');
 
+    if (validEvidence && !validEvidence(this.ports.nowMs())) return expired();
     const tAnswer = this.ports.nowMs();
     recordExternalCall('F');
     const answerRes = await this.ports.answer.compose({
@@ -451,6 +457,7 @@ export class ChatSearchEngine {
     const afterComposeFresh = checkFreshness(selectedCandidate);
     if (afterComposeFresh) return makeTrace('silent', afterComposeFresh);
 
+    if (validEvidence && !validEvidence(this.ports.nowMs())) return expired();
     if (!answerRes.ok) {
       if (triggerMode === 'non_mention') return makeTrace('silent', `answer_${answerRes.error}`);
       return await publishGuarded(

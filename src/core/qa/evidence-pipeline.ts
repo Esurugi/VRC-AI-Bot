@@ -62,7 +62,7 @@ export interface EvidenceLookupParams {
 }
 
 export type EvidenceLookupOutcome =
-  | { readonly ok: true; readonly evidence: VerifiedEvidence }
+  | { readonly ok: true; readonly evidence: VerifiedEvidence; readonly isCurrent?: (now: number) => boolean }
   | { readonly ok: false; readonly abortSilent: true; readonly reason: string }
   | { readonly ok: false; readonly abortSilent: false; readonly reason: string };
 
@@ -117,6 +117,7 @@ export async function acquireVerifiedEvidence(
   if (freshFts) {
     return {
       ok: true,
+      ...(freshFts.isCurrent ? { isCurrent: freshFts.isCurrent } : {}),
       evidence: {
         evidenceId: 'ev-fts-1',
         url: freshFts.url,
